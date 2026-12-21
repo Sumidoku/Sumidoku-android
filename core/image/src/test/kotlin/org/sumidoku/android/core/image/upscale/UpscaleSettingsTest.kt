@@ -13,6 +13,7 @@ class UpscaleSettingsTest {
         assertFalse(settings.enabled)
         assertEquals(DenoiseLevel.LOW, settings.denoise)
         assertEquals(UpscalePrecision.AUTO, settings.precision)
+        assertEquals(UpscalePreprocessingMode.CPU, settings.preprocessingMode)
         assertEquals(1.05f, settings.autoTriggerScale, 0f)
         assertEquals(3, settings.preloadAhead)
     }
@@ -30,12 +31,14 @@ class UpscaleSettingsTest {
     fun `raw values round-trip and unknown strings fall back`() {
         DenoiseLevel.entries.forEach { assertEquals(it, DenoiseLevel.fromRaw(it.raw)) }
         UpscalePrecision.entries.forEach { assertEquals(it, UpscalePrecision.fromRaw(it.raw)) }
+        UpscalePreprocessingMode.entries.forEach { assertEquals(it, UpscalePreprocessingMode.fromRaw(it.raw)) }
         UpscaleMode.entries.forEach { assertEquals(it, UpscaleMode.fromRaw(it.raw)) }
 
         assertEquals(UpscaleMode.OFF, UpscaleMode.fromRaw(null))
         assertEquals(UpscaleMode.OFF, UpscaleMode.fromRaw("bogus"))
         assertEquals(DenoiseLevel.LOW, DenoiseLevel.fromRaw(null))
         assertEquals(UpscalePrecision.AUTO, UpscalePrecision.fromRaw("half"))
+        assertEquals(UpscalePreprocessingMode.CPU, UpscalePreprocessingMode.fromRaw("tpu"))
     }
 
     @Test
@@ -44,9 +47,11 @@ class UpscaleSettingsTest {
             mode = UpscaleMode.AUTO,
             denoise = DenoiseLevel.MAX,
             precision = UpscalePrecision.FP32,
+            preprocessingMode = UpscalePreprocessingMode.GPU,
         ).toConfig()
         assertTrue(config.enabled)
         assertEquals("max@fp32", config.variant)
+        assertEquals(UpscalePreprocessingMode.GPU, config.preprocessingMode)
         assertFalse(config.copy(mode = UpscaleMode.OFF).enabled)
     }
 
@@ -61,9 +66,11 @@ class UpscaleSettingsTest {
     }
 
     @Test
-    fun `precision ordinals are the JNI contract`() {
+    fun `precision and preprocessing ordinals are the JNI contract`() {
         assertEquals(0, UpscalePrecision.AUTO.ordinal)
         assertEquals(1, UpscalePrecision.FP16.ordinal)
         assertEquals(2, UpscalePrecision.FP32.ordinal)
+        assertEquals(0, UpscalePreprocessingMode.CPU.ordinal)
+        assertEquals(1, UpscalePreprocessingMode.GPU.ordinal)
     }
 }

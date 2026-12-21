@@ -13,6 +13,7 @@ import org.sumidoku.android.core.image.upscale.DenoiseLevel
 import org.sumidoku.android.core.image.upscale.UpscaleConfig
 import org.sumidoku.android.core.image.upscale.UpscaleMode
 import org.sumidoku.android.core.image.upscale.UpscalePrecision
+import org.sumidoku.android.core.image.upscale.UpscalePreprocessingMode
 import org.sumidoku.android.core.image.upscale.UpscaleSettings
 
 /**
@@ -47,6 +48,7 @@ enum class ReaderField(val key: String, val fallback: String, val deviceOnly: Bo
     UPSCALE_DENOISE("upscaleDenoise", "low", deviceOnly = true),        // none | low | medium | high | max
     UPSCALE_THRESHOLD("upscaleThreshold", "1.05", deviceOnly = true),   // 1.0–1.5
     UPSCALE_PRECISION("upscalePrecision", "auto", deviceOnly = true),   // auto | fp16 | fp32
+    UPSCALE_PREPROCESSING("upscalePreprocessing", "cpu", deviceOnly = true), // cpu | gpu tile conversion
     UPSCALE_PRELOAD("upscalePreload", "3", deviceOnly = true),          // 0–5 ahead
 }
 
@@ -81,6 +83,7 @@ data class ReaderPrefs(
     val upscaleDenoise: String = ReaderField.UPSCALE_DENOISE.fallback,
     val upscaleThreshold: Float = UpscaleSettings.DEFAULT_AUTO_TRIGGER_SCALE,
     val upscalePrecision: String = ReaderField.UPSCALE_PRECISION.fallback,
+    val upscalePreprocessing: String = ReaderField.UPSCALE_PREPROCESSING.fallback,
     val upscalePreload: Int = UpscaleSettings.DEFAULT_PRELOAD_AHEAD,
 ) {
     /** Resolved upscaling settings; the single mapping used by the reader and the settings UI. */
@@ -89,6 +92,7 @@ data class ReaderPrefs(
         denoise = DenoiseLevel.fromRaw(upscaleDenoise),
         autoTriggerScale = UpscaleSettings.clampAutoTriggerScale(upscaleThreshold),
         precision = UpscalePrecision.fromRaw(upscalePrecision),
+        preprocessingMode = UpscalePreprocessingMode.fromRaw(upscalePreprocessing),
         preloadAhead = UpscaleSettings.clampPreloadAhead(upscalePreload),
     )
 
@@ -120,6 +124,7 @@ data class ReaderPrefs(
         ReaderField.UPSCALE_DENOISE -> upscaleDenoise
         ReaderField.UPSCALE_THRESHOLD -> upscaleThreshold.toString()
         ReaderField.UPSCALE_PRECISION -> upscalePrecision
+        ReaderField.UPSCALE_PREPROCESSING -> upscalePreprocessing
         ReaderField.UPSCALE_PRELOAD -> upscalePreload.toString()
     }
 
@@ -154,6 +159,9 @@ data class ReaderPrefs(
                 ),
             )
             ReaderField.UPSCALE_PRECISION -> copy(upscalePrecision = raw.takeIf { it in UPSCALE_PRECISIONS } ?: upscalePrecision)
+            ReaderField.UPSCALE_PREPROCESSING -> copy(
+                upscalePreprocessing = raw.takeIf { it in UPSCALE_PREPROCESSING_MODES } ?: upscalePreprocessing,
+            )
             ReaderField.UPSCALE_PRELOAD -> copy(
                 upscalePreload = UpscaleSettings.clampPreloadAhead(
                     raw.toIntOrNull() ?: upscalePreload,
@@ -183,6 +191,8 @@ data class ReaderPrefs(
         val UPSCALE_MODES: Set<String> = UpscaleMode.entries.mapTo(LinkedHashSet()) { it.raw }
         val DENOISE_LEVELS: Set<String> = DenoiseLevel.entries.mapTo(LinkedHashSet()) { it.raw }
         val UPSCALE_PRECISIONS: Set<String> = UpscalePrecision.entries.mapTo(LinkedHashSet()) { it.raw }
+        val UPSCALE_PREPROCESSING_MODES: Set<String> =
+            UpscalePreprocessingMode.entries.mapTo(LinkedHashSet()) { it.raw }
 
         fun from(raw: Map<ReaderField, String>): ReaderPrefs =
             ReaderPrefs().overlay(raw)

@@ -12,6 +12,7 @@ import org.sumidoku.android.core.common.launchGuarded
 import org.sumidoku.android.core.image.upscale.DenoiseLevel
 import org.sumidoku.android.core.image.upscale.UpscaleMode
 import org.sumidoku.android.core.image.upscale.UpscalePrecision
+import org.sumidoku.android.core.image.upscale.UpscalePreprocessingMode
 import org.sumidoku.android.core.image.upscale.UpscaleSettings
 
 /**
@@ -142,6 +143,9 @@ class ReaderDefaultsViewModel @Inject constructor(
 
     fun setUpscalePrecision(value: UpscalePrecision) = write(ReaderField.UPSCALE_PRECISION, value.raw)
 
+    fun setUpscalePreprocessing(value: UpscalePreprocessingMode) =
+        write(ReaderField.UPSCALE_PREPROCESSING, value.raw)
+
     fun setUpscalePreload(value: Int) =
         write(ReaderField.UPSCALE_PRELOAD, UpscaleSettings.clampPreloadAhead(value).toString())
 
@@ -214,6 +218,9 @@ private fun ReaderDefaultsState.applied(field: ReaderField, raw: String): Reader
         ),
     )
     ReaderField.UPSCALE_PRECISION -> copy(upscale = upscale.copy(precision = UpscalePrecision.fromRaw(raw)))
+    ReaderField.UPSCALE_PREPROCESSING -> copy(
+        upscale = upscale.copy(preprocessingMode = UpscalePreprocessingMode.fromRaw(raw)),
+    )
     ReaderField.UPSCALE_PRELOAD -> copy(
         upscale = upscale.copy(
             preloadAhead = UpscaleSettings.clampPreloadAhead(

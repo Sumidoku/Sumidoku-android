@@ -56,6 +56,9 @@ object Waifu2xBridge {
     @Volatile
     private var activePrecision: UpscalePrecision? = null
 
+    @Volatile
+    private var activePreprocessingMode: UpscalePreprocessingMode? = null
+
     /** False when the native library could not be loaded at all (missing ABI, ABI-filtered APK). */
     @Volatile
     var available: Boolean = false
@@ -83,17 +86,20 @@ object Waifu2xBridge {
     }
 
     /**
-     * Ensures the engine is initialized for [denoise] at [precision], re-initializing when either
-     * changes. Returns false when the engine/model failed to load — callers must treat that as
-     * "upscaling unavailable" and fall back to the source image.
+     * Ensures the engine is initialized for [denoise], [precision] and [preprocessingMode],
+     * re-initializing when any changes. Returns false when the engine/model failed to load — callers
+     * must treat that as "upscaling unavailable" and fall back to the source image.
      */
     suspend fun ensureInitialized(
         context: Context,
         denoise: DenoiseLevel,
         precision: UpscalePrecision = UpscalePrecision.AUTO,
+        preprocessingMode: UpscalePreprocessingMode = UpscalePreprocessingMode.CPU,
     ): Boolean = mutex.withLock {
         if (!available) return@withLock false
-        if (handle != 0L && activeDenoise == denoise && activePrecision == precision) return@withLock true
+        if (handle != 0L && activeDenoise == denoise && activePrecision == precision &&
+            activePreprocessingMode == preprocessingMode
+        ) return@withLock true
         releaseLocked()
         val dir = try {
             extractModels(context)
@@ -131,7 +137,13 @@ object Waifu2xBridge {
             )
             else -> Unit
         }
-        val h = nativeInit(dir.absolutePath, denoise.modelSuffix, effectivePrecision.ordinal, null)
+        val h = nativeInit(
+            dir.absolutePath,
+            denoise.modelSuffix,
+            effectivePrecision.ordinal,
+            preprocessingMode.ordinal,
+            null,
+        )
         if (h == 0L) {
             if (probeStart == Fp16ProbeStart.ProbeFp16) {
                 probeGuard.complete(initialized = false, isFp16 = false)
@@ -142,6 +154,7 @@ object Waifu2xBridge {
         handle = h
         activeDenoise = denoise
         activePrecision = precision
+        activePreprocessingMode = preprocessingMode
         isVulkan = nativeIsVulkan(h)
         isFp16 = nativeIsFp16(h)
         isFused = nativeIsFused(h)
@@ -151,7 +164,7 @@ object Waifu2xBridge {
         Log.i(
             TAG,
             "engine initialized: ${denoise.modelSuffix}, request=${precision.name}, " +
-                "effective=${effectivePrecision.name}, " +
+                "effective=${effectivePrecision.name}, preprocessing=${preprocessingMode.name}, " +
                 "vulkan=$isVulkan, precision=${if (isFp16) "fp16" else "fp32"}, " +
                 "path=${if (isFused) "fused shaders" else "staged cpu"}",
         )
@@ -219,6 +232,7 @@ object Waifu2xBridge {
             handle = 0L
             activeDenoise = null
             activePrecision = null
+            activePreprocessingMode = null
             isVulkan = false
             isFp16 = false
             isFused = false
@@ -276,6 +290,7 @@ object Waifu2xBridge {
         modelDir: String,
         modelSuffix: String,
         precisionMode: Int,
+        preprocessingMode: Int,
         logPath: String?,
     ): Long
 

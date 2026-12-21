@@ -61,12 +61,32 @@ enum class UpscalePrecision {
 }
 
 /**
+ * Where tile input/output conversion runs. Inference still uses Vulkan whenever available.
+ * CPU is the compatibility default; GPU uses the fused shaders and falls back to staged CPU
+ * conversion when its self-test fails. **The ordinal is part of the JNI contract** (0 = Cpu, 1 = Gpu).
+ */
+enum class UpscalePreprocessingMode {
+    CPU,
+    GPU,
+    ;
+
+    val raw: String get() = name.lowercase()
+
+    companion object {
+        fun fromRaw(raw: String?): UpscalePreprocessingMode =
+            entries.firstOrNull { it.raw.equals(raw, ignoreCase = true) } ?: CPU
+    }
+}
+
+/**
  * Persisted, user-facing upscaling preferences (the defaults screen and the in-reader sheet write
  * the same object). These are device properties, not book properties, so the reader stores them
  * globally only.
  *
  * @param autoTriggerScale Auto-mode threshold: a page is upscaled when the painted scale exceeds
  *   this factor. Clamped to [MIN_AUTO_TRIGGER_SCALE]..[MAX_AUTO_TRIGGER_SCALE].
+ * @param preprocessingMode staged CPU tile conversion or fused GPU conversion. Inference still
+ *   uses Vulkan when available in either mode.
  * @param preloadAhead how many following pages are preprocessed in the background; 0 means
  *   "current page only". Notice that arbitrary backgrounds are not free: each is a full 2x run.
  */
@@ -75,6 +95,7 @@ data class UpscaleSettings(
     val denoise: DenoiseLevel = DenoiseLevel.LOW,
     val autoTriggerScale: Float = DEFAULT_AUTO_TRIGGER_SCALE,
     val precision: UpscalePrecision = UpscalePrecision.AUTO,
+    val preprocessingMode: UpscalePreprocessingMode = UpscalePreprocessingMode.CPU,
     val preloadAhead: Int = DEFAULT_PRELOAD_AHEAD,
 ) {
     val enabled: Boolean get() = mode != UpscaleMode.OFF
@@ -84,6 +105,7 @@ data class UpscaleSettings(
         denoise = denoise,
         autoTriggerScale = autoTriggerScale,
         precision = precision,
+        preprocessingMode = preprocessingMode,
     )
 
     companion object {

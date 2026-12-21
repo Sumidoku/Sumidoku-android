@@ -59,4 +59,10 @@ class EnhancementCacheKeyTest {
             EnhancementCache.instanceKey("https://other.example"),
         )
     }
+
+    @Test
+    fun `model signature carries the native output revision`() {
+        assertEquals(2, UpscaleConfig.OUTPUT_VERSION)
+        assertTrue(UpscaleConfig.MODEL_SIGNATURE.endsWith("-ov${UpscaleConfig.OUTPUT_VERSION}"))
+    }
 }

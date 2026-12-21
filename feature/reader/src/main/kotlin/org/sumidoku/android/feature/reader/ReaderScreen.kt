@@ -168,6 +168,7 @@ import org.sumidoku.android.core.image.upscale.ImageEnhancer
 import org.sumidoku.android.core.image.upscale.UpscaleConfig
 import org.sumidoku.android.core.image.upscale.UpscaleMode
 import org.sumidoku.android.core.image.upscale.UpscalePrecision
+import org.sumidoku.android.core.image.upscale.UpscalePreprocessingMode
 import org.sumidoku.android.core.image.upscale.UpscaleSettings
 import org.sumidoku.android.core.ui.AppModalDialog
 import org.sumidoku.android.core.ui.CoverSeedTheme
@@ -255,6 +256,12 @@ fun ReaderScreen(
     // Keys still queued or inside the engine: the current page shows its "2x" chip as a spinner
     // until its key lands in enhancedKeys and the bitmap swaps in place.
     val processingKeys by viewModel.processingKeys.collectAsState()
+    // Chrome and modal sheets may keep the GPU busy with animation. Background pages park between
+    // tiles, while a page that becomes visible is still allowed to finish.
+    val readerPanelsOpen = state.overlay || state.chapterSheet
+    LaunchedEffect(state.chapterId, readerPanelsOpen) {
+        viewModel.setUpscaleBackgroundPaused(readerPanelsOpen)
+    }
     // Leaving the reader abandons queued pages (and the one inside the engine), so returning to
     // the library never leaves the GPU spinning on a book nobody is looking at.
     DisposableEffect(Unit) {
@@ -445,6 +452,63 @@ private fun buildSpreads(
     return spreads
 }
 
+private data class UpscaleWindowRequest(
+    val page: Page,
+    val url: String,
+    val priority: Int,
+    val scaleMode: DisplayScaleMode,
+)
+
+/** Adds a page without ever demoting a role it already has in the active window. */
+private fun LinkedHashMap<String, UpscaleWindowRequest>.offerUpscalePage(
+    viewModel: ReaderViewModel,
+    config: UpscaleConfig,
+    page: Page,
+    priority: Int,
+    scaleMode: DisplayScaleMode,
+) {
+    if (page.pageText() != null) return
+    val url = viewModel.pageImageUrl(page)
+    val key = EnhancementCache.cacheKey(url, config.denoise, config.precision)
+    val previous = this[key]
+    this[key] = UpscaleWindowRequest(
+        page = page,
+        url = url,
+        priority = maxOf(previous?.priority ?: priority, priority),
+        scaleMode = scaleMode,
+    )
+}
+
+/** Reissues the active window, reusing queued/running work before asking Coil to decode again. */
+private fun enqueueUpscaleWindow(
+    context: Context,
+    apiKey: String?,
+    config: UpscaleConfig,
+    panelsOpen: Boolean,
+    viewModel: ReaderViewModel,
+    requests: LinkedHashMap<String, UpscaleWindowRequest>,
+) {
+    viewModel.retainUpscaleWindow(requests.keys)
+    for ((key, request) in requests) {
+        if (request.priority == ImageEnhancer.PRIORITY_PRELOAD && panelsOpen) continue
+        if (viewModel.boostUpscaleIfScheduled(key, request.priority)) continue
+        val builder = ImageRequest.Builder(context).data(request.url).apply {
+            apiKey?.let { httpHeaders(NetworkHeaders.Builder().set("Authorization", "Bearer $it").build()) }
+            EnhancementDecoder.applyTo(
+                builder = this,
+                config = config,
+                pageUrl = request.url,
+                priority = request.priority,
+                scaleMode = request.scaleMode,
+                srcWidth = (request.page.width ?: 0L).toInt(),
+                srcHeight = (request.page.height ?: 0L).toInt(),
+            )
+            memoryCachePolicy(CachePolicy.DISABLED)
+        }
+        context.imageLoader.enqueue(builder.build())
+    }
+}
+
 @Composable
 private fun PagedReaderBody(state: ReaderUiState, viewModel: ReaderViewModel, landscape: Boolean) {
     val rtl = state.dir == "rtl"
@@ -510,47 +574,65 @@ private fun PagedReaderBody(state: ReaderUiState, viewModel: ReaderViewModel, la
     val prefetchContext = LocalContext.current
     val prefetchUpscale = state.upscale.toConfig()
     val preloadAhead = state.upscale.preloadAhead
-    LaunchedEffect(state.index, displayPages.size, prefetchUpscale, preloadAhead) {
-        // With upscaling on, every prefetched page is a full 2x native run on one GPU queue: the
-        // window is exactly what the user chose, and 0 means "do not preprocess anything".
-        if (prefetchUpscale.enabled && preloadAhead == 0) return@LaunchedEffect
+    val panelsOpen = state.overlay || state.chapterSheet
+    LaunchedEffect(state.index, displayPages, prefetchUpscale, preloadAhead, panelsOpen, state.scale) {
         val current = displayPages
             .indexOfFirst { slot -> slot.pages.any { it.index.toInt() >= state.index } }
             .takeIf { it >= 0 } ?: 0
-        // Prefetch both neighbours: with RTL the "next" swipe is the slot
-        // before the current one, so a one-sided window would miss it.
-        // Plain prefetch keeps the pager's ±1..+2 window; with upscaling it
-        // becomes the configured ahead depth (one slot behind always counts,
-        // it is what an RTL swipe reveals).
-        val ahead = if (prefetchUpscale.enabled) preloadAhead.coerceAtLeast(1) else 2
-        for (i in (current - 1)..(current + ahead)) {
-            if (i !in displayPages.indices) continue
-            for (page in displayPages[i].pages) {
-                if (page.pageText() != null) continue
-                val url = viewModel.pageImageUrl(page)
-                val builder = ImageRequest.Builder(prefetchContext).data(url).apply {
-                    state.profile?.apiKey?.let {
-                        httpHeaders(NetworkHeaders.Builder().set("Authorization", "Bearer $it").build())
+        if (!prefetchUpscale.enabled) {
+            // Switching upscaling off also drops queued variants that no visible request can consume.
+            viewModel.retainUpscaleWindow(emptySet())
+            // Plain source prefetch keeps the pager's ±1..+2 window.
+            for (i in (current - 1)..(current + 2)) {
+                if (i !in displayPages.indices) continue
+                for (page in displayPages[i].pages) {
+                    if (page.pageText() != null) continue
+                    val url = viewModel.pageImageUrl(page)
+                    val builder = ImageRequest.Builder(prefetchContext).data(url).apply {
+                        state.profile?.apiKey?.let {
+                            httpHeaders(NetworkHeaders.Builder().set("Authorization", "Bearer $it").build())
+                        }
                     }
-                    if (prefetchUpscale.enabled) {
-                        // Queue the page through the decoder at PRELOAD so the native work happens
-                        // before the swipe; the 2x result lands in the enhancement cache and the
-                        // display request then finds it on the first frame.
-                        EnhancementDecoder.applyTo(
-                            builder = this,
-                            config = prefetchUpscale,
-                            pageUrl = url,
-                            priority = ImageEnhancer.PRIORITY_PRELOAD,
-                            scaleMode = DisplayScaleMode.fromReaderScale(state.scale),
-                            srcWidth = (page.width ?: 0L).toInt(),
-                            srcHeight = (page.height ?: 0L).toInt(),
-                        )
-                        memoryCachePolicy(CachePolicy.DISABLED)
-                    }
+                    prefetchContext.imageLoader.enqueue(builder.build())
                 }
-                prefetchContext.imageLoader.enqueue(builder.build())
+            }
+            return@LaunchedEffect
+        }
+
+        val ahead = viewModel.upscalePreloadAhead(preloadAhead)
+        val requests = LinkedHashMap<String, UpscaleWindowRequest>()
+        fun offerDisplay(index: Int, priority: Int) {
+            val display = displayPages.getOrNull(index) ?: return
+            val scaleMode = if (display.crop != 0) {
+                DisplayScaleMode.SPLIT
+            } else {
+                DisplayScaleMode.fromReaderScale(state.scale)
+            }
+            display.pages.forEach { page ->
+                requests.offerUpscalePage(viewModel, prefetchUpscale, page, priority, scaleMode)
             }
         }
+        // The composed front/neighbour cells stay in the window even when preloadAhead is zero.
+        offerDisplay(current, ImageEnhancer.PRIORITY_VISIBLE)
+        offerDisplay(current - 1, ImageEnhancer.PRIORITY_ADJACENT)
+        offerDisplay(current + 1, ImageEnhancer.PRIORITY_ADJACENT)
+        // Background preprocessing is forward-only and budgeted in pages. A spread is rounded up
+        // as a whole, so a dual-page slot can never leave half of its work outside the window.
+        var remaining = ahead
+        var cursor = current + 1
+        while (remaining > 0 && cursor < displayPages.size) {
+            offerDisplay(cursor, ImageEnhancer.PRIORITY_PRELOAD)
+            remaining -= displayPages[cursor].pages.size.coerceAtLeast(1)
+            cursor++
+        }
+        enqueueUpscaleWindow(
+            context = prefetchContext,
+            apiKey = state.profile?.apiKey,
+            config = prefetchUpscale,
+            panelsOpen = panelsOpen,
+            viewModel = viewModel,
+            requests = requests,
+        )
     }
 
     var zoomed by remember { mutableStateOf(false) }
@@ -850,6 +932,68 @@ private fun VerticalReaderBody(state: ReaderUiState, viewModel: ReaderViewModel)
     // park native tile submission while the list moves.
     LaunchedEffect(listState.isScrollInProgress) {
         viewModel.setUpscalePaused(listState.isScrollInProgress)
+    }
+    val prefetchContext = LocalContext.current
+    val prefetchUpscale = state.upscale.toConfig()
+    val preloadAhead = state.upscale.preloadAhead
+    val panelsOpen = state.overlay || state.chapterSheet
+    LaunchedEffect(
+        listState,
+        state.chapterId,
+        state.pages,
+        state.textChapter,
+        prefetchUpscale,
+        preloadAhead,
+        panelsOpen,
+    ) {
+        if (state.textChapter || !prefetchUpscale.enabled) {
+            viewModel.retainUpscaleWindow(emptySet())
+            return@LaunchedEffect
+        }
+        snapshotFlow {
+            val visible = listState.layoutInfo.visibleItemsInfo
+                .map { it.index }
+                .filter { it in state.pages.indices }
+            if (visible.isNotEmpty() || state.pages.isEmpty()) {
+                visible
+            } else {
+                listOf(listState.firstVisibleItemIndex.coerceIn(state.pages.indices))
+            }
+        }.distinctUntilChanged().collect { visibleIndices ->
+            val requests = LinkedHashMap<String, UpscaleWindowRequest>()
+            fun offerPage(index: Int, priority: Int) {
+                val page = state.pages.getOrNull(index) ?: return
+                requests.offerUpscalePage(
+                    viewModel,
+                    prefetchUpscale,
+                    page,
+                    priority,
+                    DisplayScaleMode.WIDTH,
+                )
+            }
+            // Several strips can be visible at once; every one is foreground work, not just the
+            // first visible item used for progress restoration.
+            visibleIndices.forEach { offerPage(it, ImageEnhancer.PRIORITY_VISIBLE) }
+            val first = visibleIndices.minOrNull()
+            val last = visibleIndices.maxOrNull()
+            if (first != null) offerPage(first - 1, ImageEnhancer.PRIORITY_ADJACENT)
+            if (last != null) offerPage(last + 1, ImageEnhancer.PRIORITY_ADJACENT)
+            var remaining = viewModel.upscalePreloadAhead(preloadAhead)
+            var cursor = (last ?: listState.firstVisibleItemIndex) + 1
+            while (remaining > 0 && cursor < state.pages.size) {
+                offerPage(cursor, ImageEnhancer.PRIORITY_PRELOAD)
+                remaining--
+                cursor++
+            }
+            enqueueUpscaleWindow(
+                context = prefetchContext,
+                apiKey = state.profile?.apiKey,
+                config = prefetchUpscale,
+                panelsOpen = panelsOpen,
+                viewModel = viewModel,
+                requests = requests,
+            )
+        }
     }
     // Prose has no page boundary to finish on, so reaching the end of the
     // scrolling column is the end-of-chapter signal (the paged column track
@@ -1782,8 +1926,10 @@ private fun ReaderImage(
     // Rebuilding the request on retryKey gives Coil a fresh request object,
     // so retry actually re-runs the fetch (error results are never cached).
     // `enhanced` is part of the request identity through memoryCacheKeyExtra,
-    // so the finished page swaps in without a manual invalidation.
-    val model = remember(url, retryKey, upscale.config, enhanced, scaleMode, priority, srcWidth, srcHeight) {
+    // so the finished page swaps in without a manual invalidation. Priority deliberately is not a
+    // remember key: a neighbour becoming visible must not restart its decode; the active-window
+    // collector boosts the existing native task instead.
+    val model = remember(url, retryKey, upscale.config, enhanced, scaleMode, srcWidth, srcHeight) {
         ImageRequest.Builder(context).data(url).apply {
             apiKey?.let { httpHeaders(NetworkHeaders.Builder().set("Authorization", "Bearer $it").build()) }
             if (upscale.config.enabled && enhancementKey != null) {
@@ -1799,7 +1945,12 @@ private fun ReaderImage(
                 // Coil's memory cache would otherwise keep serving the source bitmap for the
                 // request that is meant to show the enhanced one; 2x bitmaps belong in the
                 // enhancement cache and its own memory LRU.
-                memoryCacheKeyExtra("upscale", "${upscale.config.variant}:enhanced=$enhanced")
+                memoryCacheKeyExtra(
+                    "upscale",
+                    "${upscale.config.mode}:${upscale.config.variant}:" +
+                        "${upscale.config.autoTriggerScale}:preprocessing=${upscale.config.preprocessingMode}:" +
+                        "scale=$scaleMode:enhanced=$enhanced",
+                )
                 memoryCachePolicy(CachePolicy.DISABLED)
             }
         }.build()
@@ -3001,6 +3152,31 @@ private fun ReaderSettingsSheet(state: ReaderUiState, viewModel: ReaderViewModel
                                             UpscalePrecision.AUTO -> R.string.reader_upscale_precision_auto
                                             UpscalePrecision.FP16 -> R.string.reader_upscale_precision_fp16
                                             UpscalePrecision.FP32 -> R.string.reader_upscale_precision_fp32
+                                        },
+                                    ),
+                                )
+                            },
+                        )
+                    }
+                }
+                Text(
+                    stringResource(R.string.reader_upscale_preprocessing),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    UpscalePreprocessingMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = state.upscale.preprocessingMode == mode,
+                            onClick = { viewModel.setUpscalePreprocessing(mode) },
+                            label = {
+                                Text(
+                                    stringResource(
+                                        when (mode) {
+                                            UpscalePreprocessingMode.CPU ->
+                                                R.string.reader_upscale_preprocessing_cpu
+                                            UpscalePreprocessingMode.GPU ->
+                                                R.string.reader_upscale_preprocessing_gpu
                                         },
                                     ),
                                 )

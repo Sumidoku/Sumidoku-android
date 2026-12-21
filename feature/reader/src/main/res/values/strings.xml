@@ -171,6 +171,10 @@
     <string name="reader_upscale_precision_auto">Auto</string>
     <string name="reader_upscale_precision_fp16">FP16</string>
     <string name="reader_upscale_precision_fp32">FP32</string>
+    <string name="reader_upscale_preprocessing">Tile preprocessing</string>
+    <string name="reader_upscale_preprocessing_cpu">CPU</string>
+    <string name="reader_upscale_preprocessing_gpu">GPU (fused)</string>
+    <string name="reader_upscale_preprocessing_hint">CPU is the compatibility default. GPU moves tile conversion to Vulkan compute shaders and falls back to CPU if the driver rejects them; model inference still uses Vulkan in either mode when available.</string>
     <string name="reader_upscale_preload">Preload pages ahead</string>
     <string name="reader_upscale_preload_off">Current page only</string>
     <string name="reader_upscale_device_hint">A device setting, not per manga. Uses the GPU and about 4x the cache size for enhanced pages; devices without a usable Vulkan driver fall back to the original page.</string>

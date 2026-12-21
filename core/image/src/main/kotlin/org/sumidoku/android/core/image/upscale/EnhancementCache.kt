@@ -68,8 +68,9 @@ class EnhancementCache @Inject constructor(
         private const val PREFS = "upscale-cache"
         private const val KEY_LAYOUT = "layout"
 
-        /** Bumping it clears every enhanced page once, after a key-scheme change. */
-        private const val LAYOUT = 1
+        /** Bumping it clears every enhanced page once after a key-scheme or native output change. */
+        // 2: output version 2 invalidates entries produced by the old FP16 fused preprocessor.
+        private const val LAYOUT = 2
 
         private const val ROOT_DIR = "upscale"
 

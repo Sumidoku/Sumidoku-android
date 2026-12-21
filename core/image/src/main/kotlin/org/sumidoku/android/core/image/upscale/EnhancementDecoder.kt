@@ -67,9 +67,9 @@ class EnhancementDecoder private constructor(
 
         val cacheKey = EnhancementCache.cacheKey(pageUrl, config.denoise, config.precision)
 
-        if (priority == ImageEnhancer.PRIORITY_PRELOAD && enhancer.isSlow) {
-            // Background precompute cannot keep up on this device. Do not even decode the full
-            // source, or every settle would still allocate a multi-megapixel bitmap for nothing.
+        if (priority == ImageEnhancer.PRIORITY_PRELOAD && enhancer.isBackgroundPaused) {
+            // A turn/menu/panel owns the GPU interaction. Do not allocate a full source bitmap for
+            // work that cannot start; the settled-page collector reissues the window on resume.
             return decodeSampled(width, height, PRELOAD_DECODE_TARGET, PRELOAD_DECODE_TARGET)
         }
 
@@ -117,15 +117,22 @@ class EnhancementDecoder private constructor(
                 "cache hit, stale denoise=${stale.denoise} for ${config.denoise} " +
                     "(${stale.bitmap.width}x${stale.bitmap.height}): $pageUrl",
             )
-            if (!enhancer.isDisabled) {
+            val canRegenerate = !enhancer.isDisabled &&
+                (priority != ImageEnhancer.PRIORITY_PRELOAD || enhancer.canPreload(cacheKey))
+            if (canRegenerate) {
                 // The native input is the full-resolution source; decoding it here costs a few tens
                 // of milliseconds against a multi-second re-run, and it cannot be deferred past this
-                // frame anyway because ImageSource is single-shot.
+                // frame anyway because ImageSource is single-shot. Skip it when the queue cannot accept
+                // the work.
                 decodeSample(1)?.let { sourceBitmap ->
                     requestEnhancement(cacheKey, sourceBitmap, priority, keepAlso = stale.denoise)
                 }
             }
             return DecodeResult(stale.bitmap.asImage(), false)
+        }
+
+        if (priority == ImageEnhancer.PRIORITY_PRELOAD && !enhancer.canPreload(cacheKey)) {
+            return decodeSampled(width, height, PRELOAD_DECODE_TARGET, PRELOAD_DECODE_TARGET)
         }
 
         // Enhancement input is the full-resolution source: the 2x output IS the detail.
@@ -152,7 +159,13 @@ class EnhancementDecoder private constructor(
         keepAlso: DenoiseLevel?,
     ) {
         enhancer.prefetch(cacheKey, priority) {
-            if (!Waifu2xBridge.ensureInitialized(context, config.denoise, config.precision)) {
+            if (!Waifu2xBridge.ensureInitialized(
+                    context,
+                    config.denoise,
+                    config.precision,
+                    config.preprocessingMode,
+                )
+            ) {
                 warn("engine unavailable (${config.denoise.modelSuffix})")
                 return@prefetch null
             }
@@ -284,13 +297,14 @@ class EnhancementDecoder private constructor(
                 denoise = enumExtra(extras[KEY_DENOISE], DenoiseLevel.LOW),
                 autoTriggerScale = extras[KEY_AUTO_SCALE] ?: UpscaleSettings.DEFAULT_AUTO_TRIGGER_SCALE,
                 precision = enumExtra(extras[KEY_PRECISION], UpscalePrecision.AUTO),
+                preprocessingMode = enumExtra(extras[KEY_PREPROCESSING], UpscalePreprocessingMode.CPU),
             )
             val priority = extras[KEY_PRIORITY] ?: ImageEnhancer.PRIORITY_VISIBLE
             val scaleMode = enumExtra(extras[KEY_SCALE_MODE], DisplayScaleMode.FIT)
             Log.i(
                 APP_TAG,
                 "marked for upscaling: $pageUrl (mode=${config.mode}, denoise=${config.denoise}, " +
-                    "priority=$priority, scaleMode=$scaleMode)",
+                    "preprocessing=${config.preprocessingMode}, priority=$priority, scaleMode=$scaleMode)",
             )
             return EnhancementDecoder(
                 result.source,
@@ -322,6 +336,7 @@ class EnhancementDecoder private constructor(
         private val KEY_DENOISE = Extras.Key(default = DenoiseLevel.LOW.name)
         private val KEY_AUTO_SCALE = Extras.Key(default = UpscaleSettings.DEFAULT_AUTO_TRIGGER_SCALE)
         private val KEY_PRECISION = Extras.Key(default = UpscalePrecision.AUTO.name)
+        private val KEY_PREPROCESSING = Extras.Key(default = UpscalePreprocessingMode.CPU.name)
         private val KEY_PRIORITY = Extras.Key(default = ImageEnhancer.PRIORITY_VISIBLE)
         private val KEY_SCALE_MODE = Extras.Key(default = DisplayScaleMode.FIT.name)
         private val KEY_SRC_WIDTH = Extras.Key(default = 0)
@@ -353,6 +368,7 @@ class EnhancementDecoder private constructor(
             builder.extras.set(KEY_DENOISE, config.denoise.name)
             builder.extras.set(KEY_AUTO_SCALE, config.autoTriggerScale)
             builder.extras.set(KEY_PRECISION, config.precision.name)
+            builder.extras.set(KEY_PREPROCESSING, config.preprocessingMode.name)
             builder.extras.set(KEY_PRIORITY, priority)
             builder.extras.set(KEY_SCALE_MODE, scaleMode.name)
             builder.extras.set(KEY_SRC_WIDTH, srcWidth)

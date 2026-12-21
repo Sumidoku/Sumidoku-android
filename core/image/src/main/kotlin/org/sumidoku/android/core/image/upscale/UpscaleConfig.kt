@@ -18,6 +18,7 @@ data class UpscaleConfig(
     val denoise: DenoiseLevel = DenoiseLevel.LOW,
     val autoTriggerScale: Float = UpscaleSettings.DEFAULT_AUTO_TRIGGER_SCALE,
     val precision: UpscalePrecision = UpscalePrecision.AUTO,
+    val preprocessingMode: UpscalePreprocessingMode = UpscalePreprocessingMode.CPU,
 ) {
     val enabled: Boolean get() = mode != UpscaleMode.OFF
 
@@ -30,7 +31,8 @@ data class UpscaleConfig(
          * fused shaders, output conversion). Unlike the model version this says nothing about the
          * bundled weights, but it still has to invalidate every cached output they produced.
          */
-        const val OUTPUT_VERSION = 1
+        // 2: fused preprocessing now emits the FP16 storage expected by an FP16 network.
+        const val OUTPUT_VERSION = 2
 
         /**
          * Cache-key component shared by every variant of a page: the model architecture, the scale,
