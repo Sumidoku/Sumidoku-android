@@ -97,4 +97,31 @@ class TranslationRequestBodiesTest {
         assertTrue(prompt.contains("x".repeat(max)))
         assertFalse(prompt.contains("x".repeat(max + 1)))
     }
+
+    @Test
+    fun `local http translation endpoints are accepted`() {
+        assertEquals(
+            "http://127.0.0.1:11434",
+            normalizeTranslationBaseUrl("  http://127.0.0.1:11434/  "),
+        )
+        assertEquals(
+            "http://localhost:8000/v1",
+            normalizeTranslationBaseUrl("http://localhost:8000/v1"),
+        )
+        assertEquals(
+            "http://192.168.1.20:8080",
+            normalizeTranslationBaseUrl("http://192.168.1.20:8080"),
+        )
+        assertEquals(
+            "https://api.example.com",
+            normalizeTranslationBaseUrl("https://api.example.com/"),
+        )
+    }
+
+    @Test
+    fun `unsupported or malformed translation endpoints are rejected`() {
+        listOf("", "localhost:8000", "ftp://localhost/resource", "file:///tmp/model").forEach { endpoint ->
+            assertTrue(endpoint, runCatching { normalizeTranslationBaseUrl(endpoint) }.isFailure)
+        }
+    }
 }
