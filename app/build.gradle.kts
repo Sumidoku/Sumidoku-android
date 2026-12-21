@@ -30,7 +30,6 @@ android {
             isUniversalApk = true
         }
     }
-    }
     // Signing is opt-in and secret-driven, so a plain checkout builds without it:
     // set KEYSTORE_FILE (a .jks path), KEYSTORE_PASSWORD, KEY_ALIAS and
     // KEY_PASSWORD and `assembleRelease` produces a signed APK; otherwise the
