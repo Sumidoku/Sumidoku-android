@@ -1,6 +1,8 @@
 package org.sumidoku.android.feature.settings
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -12,11 +14,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -58,8 +60,6 @@ import org.sumidoku.android.core.network.translation.ThinkingCapabilityRegistry
 import org.sumidoku.android.core.network.translation.ThinkingLength
 import org.sumidoku.android.core.network.translation.ThinkingProviderKey
 import org.sumidoku.android.core.network.translation.TranslationPrompt
-import org.sumidoku.android.core.network.translation.TranslationReasoningEffort
-import org.sumidoku.android.core.translation.inference.ModelManager
 import org.sumidoku.android.core.translation.model.MangaModelInfo
 import org.sumidoku.android.core.translation.model.MangaTranslationLanguage
 import org.sumidoku.android.core.translation.model.ModelStatus
@@ -81,6 +81,7 @@ fun TranslationSettingsScreen(
     val snackbar = remember { SnackbarHostState() }
     var editing by remember { mutableStateOf<TranslationProvider?>(null) }
     var adding by remember { mutableStateOf(false) }
+    var managingRole by remember { mutableStateOf<String?>(null) }
     var customPrompt by rememberSaveable { mutableStateOf(prefs.customPrompt) }
 
     LaunchedEffect(prefs.customPrompt) {
@@ -164,17 +165,22 @@ fun TranslationSettingsScreen(
                         style = MaterialTheme.typography.titleSmall,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                     )
-                    viewModel.catalog.forEach { info ->
-                        ModelRow(
-                            info = info,
-                            status = statuses[info.id] ?: ModelStatus.NotDownloaded,
-                            progress = progress[info.id] ?: 0f,
-                            selected = if (info.role == "detector") prefs.detectorModelId == info.id else prefs.recognizerModelId == info.id,
-                            onDownload = { viewModel.downloadModel(info) },
-                            onSelect = { viewModel.selectModel(info) },
-                            onDelete = { viewModel.deleteModel(info) },
-                        )
-                    }
+                    ModelRoleRow(
+                        title = stringResource(R.string.translation_detector),
+                        selectedName = viewModel.catalog.firstOrNull {
+                            it.role == "detector" && it.id == prefs.detectorModelId &&
+                                statuses[it.id] == ModelStatus.Ready
+                        }?.name,
+                        onClick = { managingRole = "detector" },
+                    )
+                    ModelRoleRow(
+                        title = stringResource(R.string.translation_recognizer),
+                        selectedName = viewModel.catalog.firstOrNull {
+                            it.role == "recognizer" && it.id == prefs.recognizerModelId &&
+                                statuses[it.id] == ModelStatus.Ready
+                        }?.name,
+                        onClick = { managingRole = "recognizer" },
+                    )
                 }
             }
             item {
@@ -214,15 +220,6 @@ fun TranslationSettingsScreen(
                         }
                         Switch(checked = prefs.includeMetadata, onCheckedChange = viewModel::setIncludeMetadata)
                     }
-                    ReasoningEffortPicker(
-                        value = prefs.reasoningEffort,
-                        onChange = viewModel::setReasoningEffort,
-                    )
-                    Text(
-                        stringResource(R.string.translation_reasoning_hint),
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    )
                 }
             }
             item {
@@ -295,6 +292,129 @@ fun TranslationSettingsScreen(
             },
         )
     }
+    managingRole?.let { role ->
+        ModelManagementDialog(
+            role = role,
+            models = viewModel.catalog.filter { it.role == role },
+            statuses = statuses,
+            progress = progress,
+            selectedId = if (role == "detector") prefs.detectorModelId else prefs.recognizerModelId,
+            onDownload = viewModel::downloadModel,
+            onSelect = viewModel::selectModel,
+            onDelete = viewModel::deleteModel,
+            onDismiss = { managingRole = null },
+        )
+    }
+}
+
+@Composable
+private fun ModelRoleRow(title: String, selectedName: String?, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                selectedName ?: stringResource(R.string.translation_model_not_selected),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null)
+    }
+}
+
+@Composable
+private fun ModelManagementDialog(
+    role: String,
+    models: List<MangaModelInfo>,
+    statuses: Map<String, ModelStatus>,
+    progress: Map<String, Float>,
+    selectedId: String?,
+    onDownload: (MangaModelInfo) -> Unit,
+    onSelect: (MangaModelInfo) -> Unit,
+    onDelete: (MangaModelInfo) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val downloaded = models.filter { statuses[it.id] == ModelStatus.Ready }
+    val available = models.filter { statuses[it.id] != ModelStatus.Ready }
+    var pendingDelete by remember { mutableStateOf<MangaModelInfo?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(stringResource(
+                if (role == "detector") R.string.translation_detector else R.string.translation_recognizer
+            ))
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(stringResource(R.string.translation_downloaded_models), style = MaterialTheme.typography.titleSmall)
+                if (downloaded.isEmpty()) {
+                    Text(
+                        stringResource(R.string.translation_no_models_downloaded),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                downloaded.forEach { info ->
+                    ModelRow(
+                        info = info,
+                        status = ModelStatus.Ready,
+                        progress = 1f,
+                        selected = info.id == selectedId,
+                        onDownload = { onDownload(info) },
+                        onSelect = { onSelect(info) },
+                        onDelete = { pendingDelete = info },
+                    )
+                }
+                Text(stringResource(R.string.translation_available_models), style = MaterialTheme.typography.titleSmall)
+                if (available.isEmpty()) {
+                    Text(
+                        stringResource(R.string.translation_no_additional_models),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                available.forEach { info ->
+                    ModelRow(
+                        info = info,
+                        status = statuses[info.id] ?: ModelStatus.NotDownloaded,
+                        progress = progress[info.id] ?: 0f,
+                        selected = false,
+                        onDownload = { onDownload(info) },
+                        onSelect = { onSelect(info) },
+                        onDelete = { pendingDelete = info },
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.translation_close)) }
+        },
+    )
+
+    pendingDelete?.let { info ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text(stringResource(R.string.translation_delete_model)) },
+            text = { Text(stringResource(R.string.translation_delete_model_confirmation, info.name)) },
+            confirmButton = {
+                TextButton(onClick = { onDelete(info); pendingDelete = null }) {
+                    Text(stringResource(R.string.translation_delete), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) {
+                    Text(stringResource(R.string.translation_cancel))
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -307,7 +427,7 @@ private fun ModelRow(
     onSelect: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
         Text(info.name, style = MaterialTheme.typography.bodyLarge)
         Text(
             stringResource(
@@ -343,40 +463,6 @@ private fun ModelRow(
         }
     }
 }
-
-@Composable
-private fun ReasoningEffortPicker(
-    value: TranslationReasoningEffort,
-    onChange: (TranslationReasoningEffort) -> Unit,
-) {
-    var expanded by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            stringResource(R.string.translation_reasoning_effort),
-            modifier = Modifier.weight(1f),
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        TextButton(onClick = { expanded = true }) { Text(reasoningEffortLabel(value)) }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            TranslationReasoningEffort.entries.forEach { option ->
-                DropdownMenuItem(
-                    text = { Text(reasoningEffortLabel(option)) },
-                    onClick = { onChange(option); expanded = false },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun reasoningEffortLabel(effort: TranslationReasoningEffort): String = stringResource(
-    when (effort) {
-        TranslationReasoningEffort.Auto -> R.string.translation_reasoning_auto
-        TranslationReasoningEffort.Low -> R.string.translation_reasoning_low
-        TranslationReasoningEffort.Medium -> R.string.translation_reasoning_medium
-        TranslationReasoningEffort.High -> R.string.translation_reasoning_high
-    },
-)
 
 @Composable
 private fun thinkingLengthLabel(prefValue: String): String = when (ThinkingLength.fromPref(prefValue)) {
@@ -514,15 +600,17 @@ private fun ProviderDialog(
                         )
                     }
                     if (enableThinking || alwaysThinks) {
-                        TextButton(onClick = { thinkingMenu = true }) {
-                            Text(thinkingLengthLabel(thinkingLength))
-                        }
-                        DropdownMenu(expanded = thinkingMenu, onDismissRequest = { thinkingMenu = false }) {
-                            supportedThinkingLengths.forEach { option ->
-                                DropdownMenuItem(
-                                    text = { Text(thinkingLengthLabel(option.prefValue)) },
-                                    onClick = { thinkingLength = option.prefValue; thinkingMenu = false },
-                                )
+                        Box {
+                            TextButton(onClick = { thinkingMenu = true }) {
+                                Text(thinkingLengthLabel(thinkingLength))
+                            }
+                            DropdownMenu(expanded = thinkingMenu, onDismissRequest = { thinkingMenu = false }) {
+                                supportedThinkingLengths.forEach { option ->
+                                    DropdownMenuItem(
+                                        text = { Text(thinkingLengthLabel(option.prefValue)) },
+                                        onClick = { thinkingLength = option.prefValue; thinkingMenu = false },
+                                    )
+                                }
                             }
                         }
                     }
