@@ -2,7 +2,9 @@ package org.sumidoku.android.core.image.upscale
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.os.Build
 import android.util.Log
+import androidx.core.content.pm.PackageInfoCompat
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.sync.Mutex
@@ -37,6 +39,8 @@ object Waifu2xBridge {
 
     private const val TAG = "Sumidoku/Upscale"
     private const val MODEL_ASSET_DIR = "upscale-models/waifu2x-upconv7"
+    private const val FP16_PROBE_STATE_FILE = "upscale/fp16-probe-v1"
+    private const val FP16_PROBE_REVISION = 1
 
     /** Public because [UpscaleConfig.MODEL_SIGNATURE] embeds it so cache entries self-invalidate. */
     const val MODEL_CACHE_VERSION = 1
@@ -97,9 +101,42 @@ object Waifu2xBridge {
             Log.e(TAG, "model extraction failed", e)
             return@withLock false
         }
-        val h = nativeInit(dir.absolutePath, denoise.modelSuffix, precision.ordinal, null)
+        // A Vulkan/ncnn SIGSEGV cannot be caught by Kotlin or by the C++ self-test fallback. Auto
+        // and forced FP16 therefore share a durable quarantine: after an interrupted probe, the next
+        // initialization enters native directly in FP32 instead of repeating the crash on every launch.
+        val wantsFp16 = precision != UpscalePrecision.FP32
+        val probeGuard = Fp16AutoProbeGuard(
+            File(context.filesDir, FP16_PROBE_STATE_FILE),
+            fp16ProbeFingerprint(context),
+        )
+        val probeStart = if (wantsFp16) probeGuard.begin() else null
+        val effectivePrecision = if (wantsFp16 && probeStart != Fp16ProbeStart.ProbeFp16) {
+            UpscalePrecision.FP32
+        } else {
+            precision
+        }
+        val fp16Label = if (precision == UpscalePrecision.FP16) "forced FP16" else "Auto FP16"
+        when (probeStart) {
+            Fp16ProbeStart.UseFp32AfterCrash -> Log.w(
+                TAG,
+                "previous $fp16Label probe did not return (native crash); using FP32 on this app/OS build",
+            )
+            Fp16ProbeStart.UseFp32AfterRejection -> Log.w(
+                TAG,
+                "$fp16Label was rejected on this app/OS build; using FP32",
+            )
+            Fp16ProbeStart.UseFp32WithoutMarker -> Log.w(
+                TAG,
+                "cannot persist the $fp16Label probe marker; using FP32",
+            )
+            else -> Unit
+        }
+        val h = nativeInit(dir.absolutePath, denoise.modelSuffix, effectivePrecision.ordinal, null)
         if (h == 0L) {
-            Log.e(TAG, "engine init failed (${denoise.modelSuffix}, ${precision.name}): ${lastError()}")
+            if (probeStart == Fp16ProbeStart.ProbeFp16) {
+                probeGuard.complete(initialized = false, isFp16 = false)
+            }
+            Log.e(TAG, "engine init failed (${denoise.modelSuffix}, ${effectivePrecision.name}): ${lastError()}")
             return@withLock false
         }
         handle = h
@@ -108,9 +145,13 @@ object Waifu2xBridge {
         isVulkan = nativeIsVulkan(h)
         isFp16 = nativeIsFp16(h)
         isFused = nativeIsFused(h)
+        if (probeStart == Fp16ProbeStart.ProbeFp16) {
+            probeGuard.complete(initialized = true, isFp16 = isFp16)
+        }
         Log.i(
             TAG,
             "engine initialized: ${denoise.modelSuffix}, request=${precision.name}, " +
+                "effective=${effectivePrecision.name}, " +
                 "vulkan=$isVulkan, precision=${if (isFp16) "fp16" else "fp32"}, " +
                 "path=${if (isFused) "fused shaders" else "staged cpu"}",
         )
@@ -182,6 +223,22 @@ object Waifu2xBridge {
             isFp16 = false
             isFused = false
         }
+    }
+
+    /**
+     * A quarantine belongs to the software and driver that produced it. A versionCode-only rebuild,
+     * ABI change, OS/driver update or bundled-model revision receives one fresh probe. PackageInfoCompat
+     * keeps the version-code read compatible with the project's Android 8.0/8.1 minSdk.
+     */
+    private fun fp16ProbeFingerprint(context: Context): String {
+        val packageInfo = runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0)
+        }.getOrNull()
+        val appVersion = packageInfo?.versionName?.ifBlank { "unknown" } ?: "unknown"
+        val appBuild = packageInfo?.let { PackageInfoCompat.getLongVersionCode(it) }?.toString() ?: "0"
+        val abi = Build.SUPPORTED_ABIS.joinToString("-").ifBlank { "unknown" }
+        return "probe=$FP16_PROBE_REVISION;app=$appVersion($appBuild);abi=$abi;" +
+            "os=${Build.FINGERPRINT};model=$MODEL_CACHE_VERSION"
     }
 
     /**
