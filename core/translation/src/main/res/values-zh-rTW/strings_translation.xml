@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="manga_translation_error_unknown">未知翻譯錯誤</string>
+    <string name="manga_translation_error_translate_failed">翻譯失敗</string>
+    <string name="manga_translation_no_provider">請先設定翻譯服務</string>
+    <string name="manga_translation_error_ocr_file_missing">OCR 模型檔案缺失：%1$s</string>
+    <string name="manga_translation_error_ocr_failed">OCR 識別失敗：%1$s</string>
+    <string name="manga_translation_error_hayai_missing_output">Hayai 缺少輸出：%1$s</string>
+    <string name="manga_translation_error_hayai_non_finite_logits">Hayai 回傳了非有限 logits</string>
+    <string name="manga_translation_error_hayai_empty_logits">Hayai 回傳了空 logits</string>
+    <string name="manga_translation_error_hayai_invalid_logits_type">不支援的 Hayai logits 類型：%1$s</string>
+    <string name="manga_translation_error_hayai_invalid_vis_valid_type">不支援的 Hayai 可見性類型：%1$s</string>
+    <string name="manga_translation_error_config_changed">翻譯設定已變更，請重試此頁</string>
+    <string name="manga_translation_error_stale">較新的翻譯已取代此結果，需要時請重試</string>
+    <string name="manga_translation_error_detector_missing">請先下載所選偵測模型</string>
+    <string name="manga_translation_error_recognizer_missing">請先下載所選 OCR 模型</string>
+    <string name="manga_translation_error_engine">不支援的本機模型引擎：%1$s</string>
+    <string name="manga_translation_error_download_hash">模型完整性驗證失敗：%1$s</string>
+    <string name="manga_translation_error_download_save">無法儲存模型檔案：%1$s</string>
+    <string name="manga_translation_error_download_cancelled">模型下載已取消</string>
+</resources>

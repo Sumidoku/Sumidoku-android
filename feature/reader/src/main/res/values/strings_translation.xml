@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="reader_translate_page">Translate this page</string>
+    <string name="reader_translation_title">AI manga translation</string>
+    <string name="reader_translation_hint">Show the per-page translation button for this reading session. Configure services and models in Settings.</string>
+    <string name="reader_translation_same_language">Source and target languages are the same</string>
+</resources>

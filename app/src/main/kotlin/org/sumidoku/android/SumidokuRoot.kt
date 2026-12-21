@@ -89,6 +89,7 @@ import org.sumidoku.android.feature.settings.SettingsScreen
 import org.sumidoku.android.feature.settings.SettingsPage
 import org.sumidoku.android.feature.settings.TasksScreen
 import org.sumidoku.android.feature.settings.TrashScreen
+import org.sumidoku.android.feature.settings.TranslationSettingsScreen
 import org.sumidoku.android.feature.settings.UpdateAvailableDialog
 import org.sumidoku.android.feature.source.SourceHomeScreen
 import org.sumidoku.android.feature.source.SourceSettingsScreen
@@ -503,6 +504,7 @@ private fun MainTabs(
                     onOpenFilterGroups = { innerNav.navigate("filter-groups") },
                     onOpenServerSettings = { innerNav.navigate("server-settings") },
                     onOpenReaderDefaults = { innerNav.navigate("reader-defaults") },
+                    onOpenTranslation = { innerNav.navigate("translation-settings") },
                     // The root's instance, so "Check now" and the dialog state
                     // are the same ones the launch check writes (KMReader pattern).
                     updateViewModel = updateViewModel,
@@ -511,6 +513,7 @@ private fun MainTabs(
                     splitDetail = { page, onDismiss, onNavigate ->
                         when (page) {
                             SettingsPage.ReaderDefaults -> ReaderDefaultsScreen(onBack = onDismiss)
+                            SettingsPage.Translation -> TranslationSettingsScreen(onBack = onDismiss)
                             SettingsPage.Repos -> ReposScreen(onBack = onDismiss)
                             SettingsPage.Servers -> ServersScreen(onServerSelected = onDismiss)
                             SettingsPage.Trackers -> TrackersScreen(onBack = onDismiss)
@@ -552,6 +555,9 @@ private fun MainTabs(
             }
             composable("reader-defaults") {
                 ReaderDefaultsScreen(onBack = { innerNav.popBackStack() })
+            }
+            composable("translation-settings") {
+                TranslationSettingsScreen(onBack = { innerNav.popBackStack() })
             }
             composable("tasks") {
                 TasksScreen(onBack = { innerNav.popBackStack() })

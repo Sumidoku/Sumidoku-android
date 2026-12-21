@@ -33,6 +33,7 @@ import androidx.compose.material.icons.outlined.Label
 import androidx.compose.material.icons.outlined.PlaylistPlay
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Tune
@@ -77,6 +78,7 @@ import org.sumidoku.android.core.common.relativeEpochMs
  *  detail pane beside the hub (KMReader settings split parity). */
 enum class SettingsPage {
     ReaderDefaults,
+    Translation,
     Repos,
     Servers,
     Trackers,
@@ -122,6 +124,7 @@ fun SettingsScreen(
     onOpenFilterGroups: () -> Unit = {},
     onOpenServerSettings: () -> Unit = {},
     onOpenReaderDefaults: () -> Unit = {},
+    onOpenTranslation: () -> Unit = {},
     /** Shared with the app root: the root owns the instance that runs the launch
      *  check and draws the dialog, so this About section reports into the same
      *  state instead of keeping a second, silent copy. */
@@ -159,6 +162,7 @@ fun SettingsScreen(
             onOpenFilterGroups = onOpenFilterGroups,
             onOpenServerSettings = onOpenServerSettings,
             onOpenReaderDefaults = onOpenReaderDefaults,
+            onOpenTranslation = onOpenTranslation,
             updateViewModel = updateViewModel,
             modifier = modifier,
         )
@@ -210,6 +214,7 @@ private fun SettingsHub(
     onOpenFilterGroups: () -> Unit,
     onOpenServerSettings: () -> Unit,
     onOpenReaderDefaults: () -> Unit,
+    onOpenTranslation: () -> Unit,
     updateViewModel: AppUpdateViewModel,
     modifier: Modifier = Modifier,
 ) {
@@ -255,6 +260,13 @@ private fun SettingsHub(
                         subtitle = stringResource(R.string.settings_reader_defaults_subtitle),
                         selected = selectedPage == SettingsPage.ReaderDefaults,
                         onClick = { open(SettingsPage.ReaderDefaults, onOpenReaderDefaults) },
+                    )
+                    SettingsRow(
+                        icon = Icons.Outlined.Translate,
+                        title = stringResource(R.string.settings_translation),
+                        subtitle = stringResource(R.string.settings_translation_subtitle),
+                        selected = selectedPage == SettingsPage.Translation,
+                        onClick = { open(SettingsPage.Translation, onOpenTranslation) },
                     )
                     SectionHeader(stringResource(R.string.settings_section_sources))
                     SettingsRow(

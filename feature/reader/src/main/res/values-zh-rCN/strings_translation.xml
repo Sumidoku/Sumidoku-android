@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="reader_translate_page">翻译本页</string>
+    <string name="reader_translation_title">AI 漫画翻译</string>
+    <string name="reader_translation_hint">在本次阅读中显示每页翻译按钮。请在设置中配置翻译服务和本地模型。</string>
+    <string name="reader_translation_same_language">源语言与目标语言相同</string>
+</resources>

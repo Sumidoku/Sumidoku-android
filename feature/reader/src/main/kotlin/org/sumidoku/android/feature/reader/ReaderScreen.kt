@@ -231,6 +231,24 @@ fun ReaderScreen(
     viewModel: ReaderViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsState()
+    val translationEnabled by viewModel.translationEnabled.collectAsState()
+    val translationStates by viewModel.translations.collectAsState()
+    val translationAccess = remember(viewModel) {
+        ReaderTranslationAccess(
+            translations = viewModel.translations,
+            visible = viewModel.translationVisible,
+            regionColors = viewModel.regionColors,
+            onToggle = viewModel::togglePageTranslation,
+            onLongPress = viewModel::retranslatePage,
+        )
+    }
+    val currentTranslationError = translationStates[state.pages.getOrNull(state.index)?.index]
+    val toastContext = LocalContext.current
+    LaunchedEffect(currentTranslationError) {
+        (currentTranslationError as? org.sumidoku.android.core.translation.TranslationState.Error)?.let {
+            android.widget.Toast.makeText(toastContext, it.reason, android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
     // Keys that finished enhancing on the native engine: a page whose key lands here is
     // re-requested and swaps from the already-shown source bitmap to the 2x result.
     val enhancedKeys by viewModel.enhancedKeys.collectAsState()
@@ -302,6 +320,7 @@ fun ReaderScreen(
     CompositionLocalProvider(
         LocalReaderTypography provides typography,
         LocalReaderUpscale provides upscaleContext,
+        LocalReaderTranslation provides (if (translationEnabled) translationAccess else null),
     ) {
     Box(Modifier.fillMaxSize().background(canvasColor)) {
         Box(Modifier.fillMaxSize().padding(contentInset)) {
@@ -446,6 +465,7 @@ private fun PagedReaderBody(state: ReaderUiState, viewModel: ReaderViewModel, la
             }
         }
     }
+    val autoTranslate by viewModel.autoTranslationEnabled.collectAsState()
     val initialDisplay = displayPages
         .indexOfFirst { slot -> slot.pages.any { it.index.toInt() >= state.index } }
         .coerceAtLeast(0)
@@ -454,6 +474,12 @@ private fun PagedReaderBody(state: ReaderUiState, viewModel: ReaderViewModel, la
         initialPage = initialDisplay + prevSlot,
         pageCount = { displayPages.size + prevSlot + if (state.nextChapter != null) 1 else 0 },
     )
+    LaunchedEffect(autoTranslate, state.chapterId, state.index, displayPages) {
+        if (autoTranslate) {
+            val current = displayPages.indexOfFirst { slot -> slot.pages.any { it.index.toInt() >= state.index } }
+            viewModel.syncTranslation(displayPages.getOrNull(current)?.pages.orEmpty())
+        }
+    }
     // While a page is under the finger, park the native tile loop so the compositor keeps the GPU.
     LaunchedEffect(pagerState.isScrollInProgress) {
         viewModel.setUpscalePaused(pagerState.isScrollInProgress)
@@ -800,6 +826,7 @@ private fun missingBetween(a: ChapterWithDownload?, b: ChapterWithDownload?): In
 
 @Composable
 private fun VerticalReaderBody(state: ReaderUiState, viewModel: ReaderViewModel) {
+    val autoTranslate by viewModel.autoTranslationEnabled.collectAsState()
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = state.index)
     // Switching chapters reuses this list: jump to the resumed page.
     LaunchedEffect(state.chapterId) {
@@ -809,6 +836,15 @@ private fun VerticalReaderBody(state: ReaderUiState, viewModel: ReaderViewModel)
     }
     LaunchedEffect(listState) {
         snapshotFlow { listState.firstVisibleItemIndex }.collect { viewModel.setIndex(it) }
+    }
+    LaunchedEffect(autoTranslate, listState, state.chapterId, state.pages) {
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.map { it.index } }
+            .distinctUntilChanged()
+            .collect { visible ->
+                if (autoTranslate) {
+                    viewModel.syncTranslation(visible.mapNotNull(state.pages::getOrNull))
+                }
+            }
     }
     // Vertical scrolling is the most GPU-hungry case (a strip can be several screens tall):
     // park native tile submission while the list moves.
@@ -902,6 +938,7 @@ private fun VerticalReaderBody(state: ReaderUiState, viewModel: ReaderViewModel)
                     } else {
                         ReaderImage(
                             url = viewModel.pageImageUrl(page),
+                            pageIndex = page.index,
                             apiKey = state.profile?.apiKey,
                             modifier = Modifier.fillMaxWidth(),
                             contentScale = ContentScale.FillWidth,
@@ -925,6 +962,10 @@ private fun VerticalReaderBody(state: ReaderUiState, viewModel: ReaderViewModel)
                         UpscaleBadge(
                             url = viewModel.pageImageUrl(page),
                             modifier = Modifier.align(Alignment.BottomEnd),
+                        )
+                        MangaTranslationButton(
+                            page.index,
+                            Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 48.dp),
                         )
                     }
                 }
@@ -1283,6 +1324,7 @@ private fun ReaderPage(
                 } else {
                     ReaderImage(
                         url = url,
+                        pageIndex = page.index,
                         apiKey = apiKey,
                         modifier = scrollModifier,
                         contentScale = contentScale,
@@ -1297,6 +1339,10 @@ private fun ReaderPage(
                 // its chip visible while the user drags through it.
                 if (textPage == null) {
                     UpscaleBadge(url, Modifier.align(Alignment.BottomEnd))
+                    MangaTranslationButton(
+                        page.index,
+                        Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 48.dp),
+                    )
                 }
             }
             return@Box
@@ -1399,6 +1445,7 @@ private fun ReaderPage(
         } else {
             ReaderImage(
                 url = url,
+                pageIndex = page.index,
                 apiKey = apiKey,
                 modifier = imageModifier,
                 contentScale = ContentScale.Fit,
@@ -1413,6 +1460,10 @@ private fun ReaderPage(
             // A split page paints 2x-then-clipped, so the chip stays on the viewport corner
             // rather than inside the zoomed layer where it could be cropped out of sight.
             UpscaleBadge(url, Modifier.align(Alignment.BottomEnd))
+            MangaTranslationButton(
+                page.index,
+                Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 48.dp),
+            )
         }
     }
 }
@@ -1593,6 +1644,7 @@ private fun SpreadPage(
                     } else {
                         ReaderImage(
                             url = urlFor(page),
+                            pageIndex = page.index,
                             apiKey = apiKey,
                             modifier = Modifier.fillMaxSize(),
                             contentScale = ContentScale.Fit,
@@ -1611,6 +1663,11 @@ private fun SpreadPage(
                             modifier = Modifier.align(
                                 if (index == 0) Alignment.BottomStart else Alignment.BottomEnd,
                             ),
+                        )
+                        MangaTranslationButton(
+                            page.index,
+                            Modifier.align(if (index == 0) Alignment.BottomStart else Alignment.BottomEnd)
+                                .padding(start = 16.dp, end = 16.dp, bottom = 48.dp),
                         )
                     }
                 }
@@ -1680,6 +1737,7 @@ private fun UpscaleBadge(url: String, modifier: Modifier = Modifier) {
 @Composable
 private fun ReaderImage(
     url: String,
+    pageIndex: Long? = null,
     apiKey: String?,
     modifier: Modifier,
     contentScale: ContentScale,
@@ -1756,6 +1814,28 @@ private fun ReaderImage(
         alignment = alignment,
         colorFilter = colorFilter,
         onSuccess = { lastPainter = it.painter },
+        success = {
+            val successPainter = painter
+            Box(Modifier.fillMaxSize()) {
+                Image(
+                    painter = successPainter,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                    alignment = alignment,
+                    contentScale = contentScale,
+                    colorFilter = colorFilter,
+                )
+                if (pageIndex != null) {
+                    PageTranslationOverlay(
+                        pageIndex = pageIndex,
+                        imageSize = successPainter.intrinsicSize,
+                        contentScale = contentScale,
+                        alignment = alignment,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+        },
         loading = {
             // Source → 2x swap: keep painting the bitmap that is already on screen while the
             // enhanced request decodes. Only a page with no previous result shows the spinner.
@@ -2513,6 +2593,7 @@ private fun DirSection(state: ReaderUiState, viewModel: ReaderViewModel) {
 
 @Composable
 private fun ReaderSettingsSheet(state: ReaderUiState, viewModel: ReaderViewModel, onDismiss: () -> Unit) {
+    val translationEnabled by viewModel.translationEnabled.collectAsState()
     AppModalDialog(onDismissRequest = onDismiss) {
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
@@ -2851,6 +2932,19 @@ private fun ReaderSettingsSheet(state: ReaderUiState, viewModel: ReaderViewModel
                     onCheckedChange = { viewModel.setDrawUnderCutout(it) },
                     enabled = hasCutout,
                 )
+            }
+
+            HorizontalDivider()
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.reader_translation_title), style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        stringResource(R.string.reader_translation_hint),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(checked = translationEnabled, onCheckedChange = viewModel::setChapterTranslationEnabled)
             }
 
             // Waifu2x upscaling (device-only, global layer): the same controls as the defaults
