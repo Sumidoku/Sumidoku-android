@@ -56,6 +56,34 @@ class UpdateReleaseDtoTest {
     }
 
     @Test
+    fun splitReleasePicksTheDeviceAbiWithUniversalFallback() {
+        val dto = decode(
+            """
+            {
+              "tag_name": "v1.3.0",
+              "assets": [
+                {"name": "sumidoku-android-1.3.0-armeabi-v7a.apk", "browser_download_url": "https://example.com/v7a"},
+                {"name": "sumidoku-android-1.3.0-debug.apk", "browser_download_url": "https://example.com/debug"},
+                {"name": "sumidoku-android-1.3.0.apk", "browser_download_url": "https://example.com/universal"},
+                {"name": "sumidoku-android-1.3.0-arm64-v8a.apk", "browser_download_url": "https://example.com/arm64"}
+              ]
+            }
+            """.trimIndent(),
+        )
+
+        assertEquals(
+            "https://example.com/arm64",
+            dto.toUpdateInfo(listOf("arm64-v8a", "armeabi-v7a"))?.downloadUrl,
+        )
+        assertEquals(
+            "https://example.com/v7a",
+            dto.toUpdateInfo(listOf("armeabi-v7a"))?.downloadUrl,
+        )
+        assertEquals("https://example.com/universal", dto.toUpdateInfo(listOf("x86_64"))?.downloadUrl)
+        assertEquals("https://example.com/universal", dto.toUpdateInfo()?.downloadUrl)
+    }
+
+    @Test
     fun releaseWithoutApkStillHasAReleasePage() {
         val dto = decode(
             """

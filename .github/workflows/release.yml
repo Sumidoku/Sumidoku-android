@@ -2,7 +2,7 @@ name: Release
 
 # Publishes a GitHub release whenever the app version in app/build.gradle.kts is
 # bumped on master: the version job computes v<versionName>, skips if that
-# release already exists, otherwise the release job builds the APK and creates
+# release already exists, otherwise the release job builds the APKs and creates
 # the release. `gh release create` also creates the tag.
 #
 # Release notes start with fixed packaging info, then append a "What's Changed"
@@ -118,31 +118,60 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$SIGNED" = "true" ]; then
-            ./gradlew :app:assembleRelease --console=plain
+            ./gradlew :app:assembleRelease --console=plain -Psumidoku.splitAbis=true
           else
             ./gradlew :app:assembleDebug --console=plain
           fi
 
-      - name: Name and checksum the APK
+      - name: Name and checksum the APKs
         run: |
           set -euo pipefail
+          rm -rf release-assets
+          mkdir -p release-assets
           if [ "$SIGNED" = "true" ]; then
-            SRC=$(find app/build/outputs/apk/release -name '*.apk' ! -name '*unsigned*' | head -n1)
-            OUT="sumidoku-android-$VERSION.apk"
+            mapfile -t SOURCES < <(find app/build/outputs/apk/release -name '*.apk' ! -name '*unsigned*' | sort)
+            [ "${#SOURCES[@]}" -eq 3 ] || { echo "::error::expected 3 signed APK variants, got ${#SOURCES[@]}"; exit 1; }
+            for SRC in "${SOURCES[@]}"; do
+              case "$SRC" in
+                *arm64-v8a*) VARIANT=arm64-v8a ;;
+                *armeabi-v7a*) VARIANT=armeabi-v7a ;;
+                *universal*) VARIANT=universal ;;
+                *) echo "::error::unknown APK variant: $SRC"; exit 1 ;;
+              esac
+              if [ "$VARIANT" = "universal" ]; then
+                # Keep the legacy asset name and upload it first: older clients pick the first APK.
+                OUT="release-assets/sumidoku-android-$VERSION.apk"
+              else
+                OUT="release-assets/sumidoku-android-$VERSION-$VARIANT.apk"
+              fi
+              cp "$SRC" "$OUT"
+              (cd release-assets && sha256sum "$(basename "$OUT")" > "$(basename "$OUT").sha256")
+              APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort | tail -n1)
+              "$APKSIGNER" verify --print-certs "$OUT"
+            done
+            INSTALL_ASSET="sumidoku-android-$VERSION-arm64-v8a.apk"
+            PACKAGE_INFO="APK variants: arm64-v8a, armeabi-v7a and universal; each has its own SHA-256 file."
+            PRIMARY_ASSET="release-assets/sumidoku-android-$VERSION.apk"
+            PRIMARY_SUM="$PRIMARY_ASSET.sha256"
+            EXTRA_ASSETS="release-assets/sumidoku-android-$VERSION-arm64-v8a.apk release-assets/sumidoku-android-$VERSION-arm64-v8a.apk.sha256 release-assets/sumidoku-android-$VERSION-armeabi-v7a.apk release-assets/sumidoku-android-$VERSION-armeabi-v7a.apk.sha256"
           else
-            SRC=$(find app/build/outputs/apk/debug -name '*.apk' | head -n1)
-            OUT="sumidoku-android-$VERSION-debug.apk"
+            mapfile -t SOURCES < <(find app/build/outputs/apk/debug -name '*.apk' | sort)
+            [ "${#SOURCES[@]}" -eq 1 ] || { echo "::error::expected one debug APK, got ${#SOURCES[@]}"; exit 1; }
+            INSTALL_ASSET="sumidoku-android-$VERSION-debug.apk"
+            OUT="release-assets/$INSTALL_ASSET"
+            cp "${SOURCES[0]}" "$OUT"
+            (cd release-assets && sha256sum "$INSTALL_ASSET" > "$INSTALL_ASSET.sha256")
+            PACKAGE_INFO="Debug-signed universal APK (release signing secrets are not configured)."
+            PRIMARY_ASSET="$OUT"
+            PRIMARY_SUM="$OUT.sha256"
+            EXTRA_ASSETS=""
           fi
-          [ -n "$SRC" ] || { echo "::error::no APK produced"; exit 1; }
-          cp "$SRC" "$OUT"
-          sha256sum "$OUT" > "$OUT.sha256"
-          if [ "$SIGNED" = "true" ]; then
-            APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort | tail -n1)
-            "$APKSIGNER" verify --print-certs "$OUT"
-          fi
-          echo "ASSET=$OUT" >> "$GITHUB_ENV"
-          echo "ASSET_SUM=$OUT.sha256" >> "$GITHUB_ENV"
-          ls -l "$OUT" "$OUT.sha256"
+          echo "INSTALL_ASSET=$INSTALL_ASSET" >> "$GITHUB_ENV"
+          echo "PACKAGE_INFO=$PACKAGE_INFO" >> "$GITHUB_ENV"
+          echo "PRIMARY_ASSET=$PRIMARY_ASSET" >> "$GITHUB_ENV"
+          echo "PRIMARY_SUM=$PRIMARY_SUM" >> "$GITHUB_ENV"
+          echo "EXTRA_ASSETS=$EXTRA_ASSETS" >> "$GITHUB_ENV"
+          ls -l release-assets
 
       - name: Write release notes
         run: |
@@ -152,10 +181,11 @@ jobs:
 
           - versionName \`$VERSION\`, versionCode \`$VERSION_CODE\`
           - Package \`org.sumidoku.android\`, Android 8.0 (API 26) and newer
+          - $PACKAGE_INFO
           - Requires a running Sumidoku server: https://github.com/Sumidoku/Sumidoku
 
-          Install with \`adb install $ASSET\`, or sideload it on the device. Verify
-          the download with \`sha256sum -c $ASSET.sha256\`.
+          On most modern devices install with \`adb install $INSTALL_ASSET\`, or sideload
+          the matching APK. Verify the download with \`sha256sum -c $INSTALL_ASSET.sha256\`.
           EOF
 
           # Append auto-generated notes built from the commits and merged PRs
@@ -177,8 +207,14 @@ jobs:
             --title "$TAG" \
             --notes-file notes.md \
             --target "$GITHUB_SHA" \
-            "$ASSET" \
-            "$ASSET_SUM"
+            "$PRIMARY_ASSET" \
+            "$PRIMARY_SUM"
+
+      # Upload ABI-specific assets after the universal package so legacy clients that simply pick
+      # the first release APK keep receiving the compatible universal build.
+      - name: Upload ABI-specific APKs
+        if: env.SIGNED == 'true'
+        run: gh release upload "$TAG" $EXTRA_ASSETS
 
       # `gh release create` does not guarantee the new release becomes "Latest",
       # so pin both flags explicitly after the fact.

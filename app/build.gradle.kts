@@ -6,6 +6,10 @@ plugins {
     alias(libs.plugins.hilt)
 }
 
+// Opt in for release packaging only: `./gradlew :app:assembleRelease -Psumidoku.splitAbis=true`.
+// Keeping the default off preserves the single app-debug.apk used by local installs and fallback releases.
+val splitAbis = providers.gradleProperty("sumidoku.splitAbis").orNull?.toBoolean() == true
+
 android {
     namespace = "org.sumidoku.android"
     compileSdk = 37
@@ -15,6 +19,17 @@ android {
         targetSdk = 36
         versionCode = 5
         versionName = "1.3.0"
+    }
+    // Native OCR/upscaling runtimes dominate APK size. Release CI opts into two device-specific
+    // packages plus a universal fallback; an ordinary local build remains one universal APK.
+    splits {
+        abi {
+            isEnable = splitAbis
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = true
+        }
+    }
     }
     // Signing is opt-in and secret-driven, so a plain checkout builds without it:
     // set KEYSTORE_FILE (a .jks path), KEYSTORE_PASSWORD, KEY_ALIAS and

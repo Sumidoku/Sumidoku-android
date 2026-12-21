@@ -1,5 +1,6 @@
 package org.sumidoku.android.core.network.update
 
+import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -40,7 +41,7 @@ class UpdateRepository @Inject constructor() {
                 val body = response.body?.string().orEmpty()
                 val dto = UpdateJson.decodeFromString(UpdateReleaseDto.serializer(), body)
                 check(!dto.draft) { "GitHub returned a draft release" }
-                dto.toUpdateInfo() ?: error("Unreadable release tag ${dto.tagName}")
+                dto.toUpdateInfo(Build.SUPPORTED_ABIS.asList()) ?: error("Unreadable release tag ${dto.tagName}")
             }
         }
     }

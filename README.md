@@ -18,6 +18,7 @@ Targets Android 8.0 (API 26) and up, built with Kotlin and Jetpack Compose (Mate
 - **Library** — cover grid with categories and filter groups, five sort modes, pull-to-refresh, sentinel paging, unread badges, batch selection, top-bar search, per-orientation grid density (compact / comfortable / list), cover-seeded theme colour.
 - **Browse and sources** — grouped source list (updatable / pinned / installed), one-tap install from aggregate repository lists, source home built from the server's home components (carousels, scrollers, image scrollers, chapter lists, links, filters), schema-driven source settings editor, saved search filter groups, internal sources (local and OPDS catalogs), `.aix` import, three login flows (basic form, WebView cookie capture, OAuth redirect interception), pin / disable / reorder, local trash.
 - **Manga detail and reader** — continue-reading, three-state chapter rows with batch operations, chapter filter/sort sheet; paged reader (HorizontalPager with zoom arbitration), webtoon continuous scrolling, automatic prose mode for text chapters (EPUB books and text files: per-manga typeface, text size and line spacing, description-backed pages, multi-column paging on wide screens and in landscape, percent progress instead of a page rail), chapter transition screens, pull-to-next-chapter, double pages including a no-cover variant, wide-page splitting, prefetch, debounced progress sync with an offline retry queue; five tap-zone layouts with a graphical preview, four page-fit modes, reader background options, brightness / grayscale / sepia filters, optional volume-key page turning that leaves the system volume alone.
+- **AI manga translation** — on-device RT-DETR/Koharu detection and manga-ocr/Kemolate/Hayai OCR; text-only BYOK translation through OpenAI Chat Completions, OpenAI Responses or Gemini; per-provider reasoning controls with models.dev capability discovery and unsupported-effort fallback; per-server service/language/prompt overrides, optional manga metadata and custom instructions; encrypted API keys, per-server Room cache, automatic visible-page/next-page translation, long-press retranslation and overlays that follow paged, spread, split-wide, zoomed and Webtoon layouts.
 - **Search** — single-source and cross-source search with dynamic filters, tri-state filter UI, NDJSON progressive rendering (falls back to the plain response when streaming fails).
 - **Downloads** — server-side queue management driven by SSE; on-device offline engine (CBZ fetch and unpack, offline reading straight from local files, storage checks, WorkManager resume).
 - **Updates and history** — SSE live channel with `Last-Event-ID` and exponential backoff, WorkManager update checks every six hours with system notifications, history list.
@@ -27,13 +28,13 @@ Targets Android 8.0 (API 26) and up, built with Kotlin and Jetpack Compose (Mate
 
 ## Architecture
 
-26 Gradle modules with a strict dependency direction (`app` → `feature` → `core`):
+27 Gradle modules with a strict dependency direction (`app` → `feature` → `core`):
 
 | Layer | Modules | Responsibility |
 | --- | --- | --- |
 | `app` | 1 | Application shell, navigation host, theme, Coil image-loader factory, update worker |
 | `feature:*` | 15 | One Compose screen plus its ViewModel per feature: `servers`, `library`, `browse`, `search`, `manga`, `reader`, `source`, `repos`, `updates`, `history`, `downloads`, `migrate`, `trackers`, `settings`, `backups` |
-| `core:*` | 10 | `api` (generated Retrofit client), `network` (client factory, auth, failover), `data` (Room, DataStore, repositories), `source`, `stream` (SSE), `download`, `image` (waifu2x upscaling: ncnn+Vulkan JNI, enhancement cache, Coil decoder, priority queue), `model`, `common`, `ui` (design system) |
+| `core:*` | 11 | `api` (generated Retrofit client), `network` (client factory, auth, failover), `data` (Room, DataStore, repositories), `source`, `stream` (SSE), `download`, `image` (waifu2x upscaling: ncnn+Vulkan JNI, enhancement cache, Coil decoder, priority queue), `translation` (on-device detection/OCR, model downloads, BYOK translation and cache), `model`, `common`, `ui` (design system) |
 
 Hilt provides dependency injection; Room and DataStore hold local state; Coil decodes covers; Retrofit talks to the server.
 
@@ -69,7 +70,15 @@ No keystore ships with the repository, so a release build is unsigned until you 
 ./gradlew assembleRelease
 ```
 
-Signing is driven by four environment variables — `KEYSTORE_FILE` (path to a `.jks`), `KEYSTORE_PASSWORD`, `KEY_ALIAS` and `KEY_PASSWORD`. When all four are set, the release build is signed; when any is missing, the build is simply unsigned.
+Signing is driven by four environment variables — `KEYSTORE_FILE` (path to a `.jks`), `KEYSTORE_PASSWORD`, `KEY_ALIAS` and `KEY_PASSWORD`. When all four are set, the release build is signed; when any is missing, the build is simply unsigned. The command above produces one universal APK.
+
+Release CI additionally builds two device-specific packages and the universal fallback:
+
+```bash
+./gradlew :app:assembleRelease -Psumidoku.splitAbis=true
+```
+
+The three APKs land in `app/build/outputs/apk/release/` (`arm64-v8a`, `armeabi-v7a` and `universal`). Debug builds deliberately remain a single `app-debug.apk`.
 
 Unit tests:
 
@@ -82,7 +91,7 @@ Unit tests:
 Two GitHub Actions workflows keep the APK shipping:
 
 - **CI** (`.github/workflows/ci.yml`) runs on every push to `master` and on every pull request: unit tests, `assembleDebug`, then `assembleRelease` to keep the release configuration honest.
-- **Release** (`.github/workflows/release.yml`) runs when `app/build.gradle.kts` changes on `master`, or on manual dispatch. It reads `versionName` / `versionCode`, skips if `v<versionName>` already exists, builds the APK, checksums it and publishes a GitHub release with `sha256sum` verification instructions.
+- **Release** (`.github/workflows/release.yml`) runs when `app/build.gradle.kts` changes on `master`, or on manual dispatch. It reads `versionName` / `versionCode`, skips if `v<versionName>` already exists, builds the APKs, checksums and publishes them. Signed releases include arm64-v8a, armeabi-v7a and universal packages; the in-app updater selects the device ABI and falls back to universal.
 
 The release workflow signs through four repository secrets: `KEYSTORE_BASE64` (base64 of the keystore), `KEYSTORE_PASSWORD`, `KEY_ALIAS` and `KEY_PASSWORD`. Without them it still publishes a debug-signed APK, so the release channel works before the keystore is configured. Bump `versionCode` and `versionName` in `app/build.gradle.kts` to cut a release.
 
@@ -108,7 +117,7 @@ MIT — see [LICENSE](LICENSE).
 
 Sumidoku 官方 Android 客户端，把服务端 web UI 的全部能力搬到原生界面，并补上浏览器做不到的部分：真正的离线阅读、后台下载、后台更新检查与硬件解码。计算仍然留在服务端（WASM 图源、tracker 推送、更新调度、服务端下载队列），客户端是它们的原生入口。
 
-工程分为 `app`、15 个 `feature` 模块与 9 个 `core` 模块；接口客户端由 `api/openapi.json` 快照在构建期生成。
+工程分为 `app`、15 个 `feature` 模块与 11 个 `core` 模块；接口客户端由 `api/openapi.json` 快照在构建期生成。
 
 相关仓库与文档：[服务端](https://github.com/Sumidoku/Sumidoku) · [文档站](https://sumidoku.github.io) · [Docker 镜像](https://hub.docker.com/r/sumidoku/sumidoku)。
 

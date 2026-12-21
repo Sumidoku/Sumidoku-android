@@ -21,14 +21,14 @@ README carries the current module map and build instructions.
 
 ## Module map
 
-26 Gradle modules, strict dependency direction `app` → `feature` → `core`.
+27 Gradle modules, strict dependency direction `app` → `feature` → `core`.
 Do not introduce upward dependencies (feature → feature, core → feature).
 
 | Layer | Modules | Responsibility |
 | --- | --- | --- |
 | `app` | 1 | Application shell, navigation host, theme, Coil image-loader factory, update worker |
 | `feature:*` | 15 | One Compose screen + ViewModel per feature: `servers`, `library`, `browse`, `search`, `manga`, `reader`, `source`, `repos`, `updates`, `history`, `downloads`, `migrate`, `trackers`, `settings`, `backups` |
-| `core:*` | 10 | `api` (generated Retrofit client), `network` (client factory, auth, failover), `data` (Room, DataStore, repositories), `source`, `stream` (SSE), `download`, `image` (waifu2x upscaling: ncnn+Vulkan JNI, enhancement cache, Coil decoder, priority queue), `model`, `common`, `ui` (design system) |
+| `core:*` | 11 | `api` (generated Retrofit client), `network` (client factory, auth, failover), `data` (Room, DataStore, repositories), `source`, `stream` (SSE), `download`, `image` (waifu2x upscaling: ncnn+Vulkan JNI, enhancement cache, Coil decoder, priority queue), `translation` (on-device detection/OCR, BYOK text translation, model downloads and cache), `model`, `common`, `ui` (design system) |
 
 Modules are declared in `settings.gradle.kts`; add new ones there.
 
@@ -53,6 +53,7 @@ under PowerShell; under Git Bash `./gradlew` also works.
 ```bash
 ./gradlew assembleDebug      # debug APK → app/build/outputs/apk/debug/app-debug.apk
 ./gradlew assembleRelease    # unsigned unless signing env vars are set
+./gradlew :app:assembleRelease -Psumidoku.splitAbis=true  # arm64 + arm32 + universal
 ./gradlew test               # unit tests
 ```
 
