@@ -68,6 +68,7 @@ android {
     ndkVersion = "27.2.12479018"
     defaultConfig {
         minSdk = 26
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             // Real devices only; x86 emulators have no reliable Vulkan. A build without these
             // ABIs simply cannot load the engine and the reader falls back to the source page.
@@ -105,4 +106,6 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
 
     testImplementation(libs.junit)
+    androidTestImplementation(libs.androidx.test.ext.junit)
+    androidTestImplementation(libs.androidx.test.runner)
 }

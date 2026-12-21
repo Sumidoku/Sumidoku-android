@@ -49,6 +49,7 @@ import org.sumidoku.android.core.image.upscale.DenoiseLevel
 import org.sumidoku.android.core.image.upscale.ImageEnhancer
 import org.sumidoku.android.core.image.upscale.UpscaleMode
 import org.sumidoku.android.core.image.upscale.UpscalePrecision
+import org.sumidoku.android.core.image.upscale.UpscalePreprocessingMode
 import org.sumidoku.android.core.image.upscale.UpscaleSettings
 import org.sumidoku.android.core.model.ServerProfile
 import org.sumidoku.android.core.network.SumidokuClientFactory
@@ -710,6 +711,23 @@ class ReaderViewModel @Inject constructor(
         imageEnhancer.setPaused(paused)
     }
 
+    /** Menus and modal panels pause background work without blocking a page that becomes visible. */
+    fun setUpscaleBackgroundPaused(paused: Boolean) {
+        imageEnhancer.setBackgroundPaused(paused)
+    }
+
+    /** Current preload budget: slow devices keep one useful look-ahead page instead of disabling it. */
+    fun upscalePreloadAhead(configured: Int): Int = imageEnhancer.preloadAhead(configured)
+
+    /** Drop queued native work that has left the active reading window. */
+    fun retainUpscaleWindow(keys: Set<String>) {
+        imageEnhancer.retainWindow(keys)
+    }
+
+    /** Reuse and, when necessary, promote a queued/running page instead of decoding it again. */
+    fun boostUpscaleIfScheduled(key: String, priority: Int): Boolean =
+        imageEnhancer.boostIfScheduled(key, priority)
+
     fun setUpscaleEnabled(enabled: Boolean) {
         val mode = if (enabled) UpscaleMode.AUTO else UpscaleMode.OFF
         _state.value = _state.value.copy(upscale = _state.value.upscale.copy(mode = mode))
@@ -735,6 +753,11 @@ class ReaderViewModel @Inject constructor(
     fun setUpscalePrecision(value: UpscalePrecision) {
         _state.value = _state.value.copy(upscale = _state.value.upscale.copy(precision = value))
         viewModelScope.launchGuarded { settingsStore.setGlobal(ReaderField.UPSCALE_PRECISION, value.raw) }
+    }
+
+    fun setUpscalePreprocessing(value: UpscalePreprocessingMode) {
+        _state.value = _state.value.copy(upscale = _state.value.upscale.copy(preprocessingMode = value))
+        viewModelScope.launchGuarded { settingsStore.setGlobal(ReaderField.UPSCALE_PREPROCESSING, value.raw) }
     }
 
     fun setUpscalePreload(value: Int) {

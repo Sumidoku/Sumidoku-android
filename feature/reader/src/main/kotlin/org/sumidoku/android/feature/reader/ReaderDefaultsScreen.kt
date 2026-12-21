@@ -34,6 +34,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.sumidoku.android.core.image.upscale.DenoiseLevel
 import org.sumidoku.android.core.image.upscale.UpscalePrecision
+import org.sumidoku.android.core.image.upscale.UpscalePreprocessingMode
 import org.sumidoku.android.core.image.upscale.UpscaleSettings
 import org.sumidoku.android.core.ui.SettingsGroupCard
 
@@ -175,6 +176,22 @@ fun ReaderDefaultsScreen(
                         selected = state.upscale.precision.raw,
                         onSelect = { viewModel.setUpscalePrecision(UpscalePrecision.fromRaw(it)) },
                     )
+                    Caption(stringResource(R.string.reader_upscale_preprocessing))
+                    ChipRow(
+                        options = UpscalePreprocessingMode.entries.map {
+                            it.raw to stringResource(
+                                when (it) {
+                                    UpscalePreprocessingMode.CPU -> R.string.reader_upscale_preprocessing_cpu
+                                    UpscalePreprocessingMode.GPU -> R.string.reader_upscale_preprocessing_gpu
+                                },
+                            )
+                        },
+                        selected = state.upscale.preprocessingMode.raw,
+                        onSelect = {
+                            viewModel.setUpscalePreprocessing(UpscalePreprocessingMode.fromRaw(it))
+                        },
+                    )
+                    Caption(stringResource(R.string.reader_upscale_preprocessing_hint))
                     Caption(stringResource(R.string.reader_upscale_preload))
                     ChipRow(
                         options = (0..UpscaleSettings.MAX_PRELOAD_AHEAD).map {

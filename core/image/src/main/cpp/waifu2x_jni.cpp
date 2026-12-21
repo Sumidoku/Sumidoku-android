@@ -222,6 +222,7 @@ struct Waifu2xContext {
     /** True when the fused preproc/postproc shaders are usable; otherwise the staged CPU path runs. */
     bool fused = false;
     std::unique_ptr<ShaderPipeline> preproc;
+    std::unique_ptr<ShaderPipeline> preproc_fp16;
     std::unique_ptr<ShaderPipeline> postproc_fp32;
     std::unique_ptr<ShaderPipeline> postproc_fp16;
     std::string param_path;
@@ -230,6 +231,7 @@ struct Waifu2xContext {
     // Pipelines must die before the net: both reference the VulkanDevice.
     ~Waifu2xContext() {
         preproc.reset();
+        preproc_fp16.reset();
         postproc_fp32.reset();
         postproc_fp16.reset();
         net.clear();
@@ -417,17 +419,21 @@ bool create_fused_pipelines(Waifu2xContext* ctx) {
     }
 
     auto preproc = std::make_unique<ShaderPipeline>(vkdev);
+    auto preproc_fp16 = std::make_unique<ShaderPipeline>(vkdev);
     auto postproc_fp32 = std::make_unique<ShaderPipeline>(vkdev);
     auto postproc_fp16 = std::make_unique<ShaderPipeline>(vkdev);
     const ncnn::Option& opt = ctx->net.opt;
-    nlog("fused: compiling preproc shader");
-    if (preproc->create_from_source("preproc", kPreprocShader, opt) != 0) return false;
-    nlog("fused: preproc ready, compiling postproc_fp32 shader");
+    nlog("fused: compiling preproc_fp32 shader");
+    if (preproc->create_from_source("preproc_fp32", kPreprocShader, opt) != 0) return false;
+    nlog("fused: preproc_fp32 ready, compiling preproc_fp16 shader");
+    if (preproc_fp16->create_from_source("preproc_fp16", kPreprocFp16Shader, opt) != 0) return false;
+    nlog("fused: preproc_fp16 ready, compiling postproc_fp32 shader");
     if (postproc_fp32->create_from_source("postproc_fp32", kPostprocFp32Shader, opt) != 0) return false;
     nlog("fused: postproc_fp32 ready, compiling postproc_fp16 shader");
     if (postproc_fp16->create_from_source("postproc_fp16", kPostprocFp16Shader, opt) != 0) return false;
 
     ctx->preproc = std::move(preproc);
+    ctx->preproc_fp16 = std::move(preproc_fp16);
     ctx->postproc_fp32 = std::move(postproc_fp32);
     ctx->postproc_fp16 = std::move(postproc_fp16);
     LOGI("fused preproc/postproc shaders compiled");
@@ -704,9 +710,18 @@ bool run_fused(Waifu2xContext* ctx, const unsigned char* rgba_in, int in_stride,
                 const int tw = inner_w + 2 * kPrepadding;
                 const int th = inner_h + 2 * kPrepadding;
 
-                ncnn::VkMat tile_vk(tw, th, 3, 4u, blob_alloc);
+                // Extractor::input(VkMat) stores the buffer unchanged. Match the network's actual
+                // storage instead of handing an FP16 net an FP32 tile and letting its pipelines
+                // interpret the bits incorrectly (staged gets this conversion from record_upload).
+                const size_t tile_element_size = ctx->use_fp16 ? 2u : 4u;
+                ncnn::VkMat tile_vk(tw, th, 3, tile_element_size, blob_alloc);
                 if (tile_vk.empty()) {
                     set_error("fused: tile allocation failed (%dx%d)", tw, th);
+                    ok = false;
+                    break;
+                }
+                if (ctx->use_fp16 && tile_vk.cstep % 2 != 0) {
+                    set_error("fused: odd fp16 tile cstep=%zu cannot be packed safely", tile_vk.cstep);
                     ok = false;
                     break;
                 }
@@ -728,8 +743,14 @@ bool run_fused(Waifu2xContext* ctx, const unsigned char* rgba_in, int in_stride,
                 // hand-filled keeps dims=0 and d=0, ncnn derives the group counts (z in particular)
                 // from those, and vkCmdDispatch(..., 0) legally does nothing 鈥攚hich is exactly how
                 // both dispatches silently became no-ops and the alpha self-test failed.
-                const ncnn::Mat pre_dispatcher(tw, th, 1);
-                cmd.record_pipeline(ctx->preproc.get(), {src_vk, tile_vk}, no_images,
+                const ncnn::Pipeline* preproc =
+                    ctx->use_fp16 ? ctx->preproc_fp16.get() : ctx->preproc.get();
+                // FP16 owns one packed uint per two linear elements. Its shader derives the same
+                // linear pair id from this half-width dispatcher; FP32 keeps one pixel per thread.
+                const ncnn::Mat pre_dispatcher = ctx->use_fp16
+                    ? ncnn::Mat((tw + 1) / 2, th, 1)
+                    : ncnn::Mat(tw, th, 1);
+                cmd.record_pipeline(preproc, {src_vk, tile_vk}, no_images,
                                     pre_constants, pre_dispatcher);
                 // ncnn tracks buffer hazards through these flags; a custom dispatch does not update
                 // them, so without this the network may read the tile before the write is visible.
@@ -1006,14 +1027,15 @@ bool run_fused(Waifu2xContext* ctx, const unsigned char* rgba_in, int in_stride,
 
 /**
  * Loads the net at the requested precision and proves the whole pipeline works on this device.
- * The fused shaders are tried first and dropped quietly when they fail, so a driver quirk costs
- * speed, never the feature.
+ * GPU preprocessing opts into the fused shaders and drops them quietly when they fail; CPU keeps
+ * the staged conversion path and never creates the custom Vulkan pipelines.
  */
-bool load_and_verify(Waifu2xContext* ctx, bool fp16) {
+bool load_and_verify(Waifu2xContext* ctx, bool fp16, bool gpu_preprocessing) {
     if (!load_net(ctx, fp16)) return false;
 
-    ctx->fused = ctx->use_vulkan && create_fused_pipelines(ctx);
-    nlog("init: net loaded (fp16=%d), fused pipelines=%d", fp16 ? 1 : 0, ctx->fused ? 1 : 0);
+    ctx->fused = gpu_preprocessing && ctx->use_vulkan && create_fused_pipelines(ctx);
+    nlog("init: net loaded (fp16=%d), preprocessing=%s, fused pipelines=%d",
+         fp16 ? 1 : 0, gpu_preprocessing ? "gpu" : "cpu", ctx->fused ? 1 : 0);
     if (run_selftest(ctx)) return true;
 
     if (ctx->fused) {
@@ -1173,7 +1195,7 @@ bool process(Waifu2xContext* ctx, const unsigned char* rgba_in, int in_stride,
 extern "C" JNIEXPORT jlong JNICALL
 Java_org_sumidoku_android_core_image_upscale_Waifu2xBridge_nativeInit(
     JNIEnv* env, jobject /* thiz */, jstring model_dir, jstring model_suffix, jint precision_mode,
-    jstring log_path) {
+    jint preprocessing_mode, jstring log_path) {
     ensure_gpu_instance();
 
     const char* dir = env->GetStringUTFChars(model_dir, nullptr);
@@ -1186,7 +1208,8 @@ Java_org_sumidoku_android_core_image_upscale_Waifu2xBridge_nativeInit(
         }
         env->ReleaseStringUTFChars(log_path, path);
     }
-    nlog("init: model=%s precision_mode=%d", suffix, precision_mode);
+    nlog("init: model=%s precision_mode=%d preprocessing_mode=%d",
+         suffix, precision_mode, preprocessing_mode);
     auto* ctx = new Waifu2xContext();
     ctx->param_path = std::string(dir) + "/" + suffix + "_model.param";
     ctx->bin_path = std::string(dir) + "/" + suffix + "_model.bin";
@@ -1204,24 +1227,28 @@ Java_org_sumidoku_android_core_image_upscale_Waifu2xBridge_nativeInit(
     //   2 = Fp32  鈥攆orce FP32 storage
     // Every real page is additionally range-checked below, because a synthetic self-test cannot
     // reproduce every input that makes a driver overflow FP16.
+    // preprocessing_mode mirrors UpscalePreprocessingMode: 0 = CPU staged conversion (default),
+    // 1 = GPU fused conversion. In both cases ncnn still uses Vulkan inference when available.
+    const bool gpu_preprocessing = preprocessing_mode == 1;
     bool ok = false;
     if (!ctx->use_vulkan) {
         // No compute queue: ncnn runs on CPU where fp16 storage needs a hardware-capable backend.
-        ok = load_and_verify(ctx, /*fp16=*/false);
+        ok = load_and_verify(ctx, /*fp16=*/false, gpu_preprocessing);
     } else if (precision_mode == 2) {
-        ok = load_and_verify(ctx, /*fp16=*/false);
+        ok = load_and_verify(ctx, /*fp16=*/false, gpu_preprocessing);
         if (!ok) {
             LOGE("fp32 engine self-test failed: %s", g_last_error.c_str());
         }
     } else {
-        ok = load_and_verify(ctx, /*fp16=*/true);
+        ok = load_and_verify(ctx, /*fp16=*/true, gpu_preprocessing);
         if (!ok && precision_mode == 0) {
             LOGW("fp16 path rejected on this device (%s), retrying with fp32", g_last_error.c_str());
             ctx->preproc.reset();
+            ctx->preproc_fp16.reset();
             ctx->postproc_fp32.reset();
             ctx->postproc_fp16.reset();
             ctx->net.clear();
-            ok = load_and_verify(ctx, /*fp16=*/false);
+            ok = load_and_verify(ctx, /*fp16=*/false, gpu_preprocessing);
         } else if (!ok) {
             LOGE("fp16 forced but the engine self-test failed: %s", g_last_error.c_str());
         }

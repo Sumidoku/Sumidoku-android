@@ -171,6 +171,10 @@
     <string name="reader_upscale_precision_auto">自动</string>
     <string name="reader_upscale_precision_fp16">FP16</string>
     <string name="reader_upscale_precision_fp32">FP32</string>
+    <string name="reader_upscale_preprocessing">图块预处理</string>
+    <string name="reader_upscale_preprocessing_cpu">CPU</string>
+    <string name="reader_upscale_preprocessing_gpu">GPU（融合）</string>
+    <string name="reader_upscale_preprocessing_hint">CPU 是兼容性默认项。GPU 使用 Vulkan 计算着色器转换图块，驱动不支持时自动回退 CPU；两种模式在设备支持时都会使用 Vulkan 执行模型推理。</string>
     <string name="reader_upscale_preload">预加载后续页数</string>
     <string name="reader_upscale_preload_off">仅当前页</string>
     <string name="reader_upscale_device_hint">这是设备级设置，不随单部漫画覆盖。超分占用 GPU，增强缓存约为原图 4 倍；不支持 Vulkan 的设备会自动回退为原图。</string>

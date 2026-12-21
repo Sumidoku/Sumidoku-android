@@ -1,0 +1,97 @@
+package org.sumidoku.android.core.image.upscale
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class EnhancementSchedulingPolicyTest {
+    @Test
+    fun `slow device keeps one page of look-ahead instead of disabling preload`() {
+        assertEquals(3, EnhancementSchedulingPolicy.preloadAhead(configured = 3, isSlow = false))
+        assertEquals(1, EnhancementSchedulingPolicy.preloadAhead(configured = 3, isSlow = true))
+        assertEquals(1, EnhancementSchedulingPolicy.preloadAhead(configured = 5, isSlow = true))
+        assertEquals(0, EnhancementSchedulingPolicy.preloadAhead(configured = 0, isSlow = true))
+    }
+
+    @Test
+    fun `preload admission has independent background and total queue budgets`() {
+        assertTrue(EnhancementSchedulingPolicy.canAdmitPreload(2, 4, isSlow = false))
+        assertFalse(EnhancementSchedulingPolicy.canAdmitPreload(3, 3, isSlow = false))
+        assertFalse(
+            EnhancementSchedulingPolicy.canAdmitPreload(
+                0,
+                EnhancementSchedulingPolicy.MAX_PENDING_TASKS,
+                isSlow = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `slow device admits only one background task`() {
+        assertTrue(EnhancementSchedulingPolicy.canAdmitPreload(0, 3, isSlow = true))
+        assertFalse(EnhancementSchedulingPolicy.canAdmitPreload(1, 3, isSlow = true))
+    }
+
+    @Test
+    fun `visible work always beats background work`() {
+        assertFalse(
+            EnhancementSchedulingPolicy.shouldSelectPreload(
+                lastPriority = ImageEnhancer.PRIORITY_ADJACENT,
+                hasVisible = true,
+                hasForeground = true,
+                backgroundPaused = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `adjacent and background tasks alternate instead of starving preload`() {
+        assertTrue(
+            EnhancementSchedulingPolicy.shouldSelectPreload(
+                lastPriority = ImageEnhancer.PRIORITY_ADJACENT,
+                hasVisible = false,
+                hasForeground = true,
+                backgroundPaused = false,
+            ),
+        )
+        assertFalse(
+            EnhancementSchedulingPolicy.shouldSelectPreload(
+                lastPriority = ImageEnhancer.PRIORITY_PRELOAD,
+                hasVisible = false,
+                hasForeground = true,
+                backgroundPaused = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `idle foreground queue permits preload but interaction pause does not`() {
+        assertTrue(
+            EnhancementSchedulingPolicy.shouldSelectPreload(
+                lastPriority = ImageEnhancer.PRIORITY_PRELOAD,
+                hasVisible = false,
+                hasForeground = false,
+                backgroundPaused = false,
+            ),
+        )
+        assertFalse(
+            EnhancementSchedulingPolicy.shouldSelectPreload(
+                lastPriority = ImageEnhancer.PRIORITY_ADJACENT,
+                hasVisible = false,
+                hasForeground = false,
+                backgroundPaused = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `window membership uses enhancement keys and only cancels off-window work`() {
+        val url = "file:///book/pages/00001.img"
+        val key = EnhancementCache.cacheKey(url, DenoiseLevel.LOW, UpscalePrecision.AUTO)
+        val retained = setOf(key)
+        assertFalse(EnhancementSchedulingPolicy.shouldCancelQueued(key, retained))
+        assertTrue(EnhancementSchedulingPolicy.shouldCancelQueued(url, retained))
+        assertTrue(EnhancementSchedulingPolicy.shouldCancelQueued(key, emptySet()))
+    }
+}

@@ -118,7 +118,7 @@ build plumbing and lets library assets merge into the APK as usual.
 Same public surface as KMReader, minus the app-log path:
 
 - `DenoiseModel` enum (NONE/LOW/MEDIUM/HIGH/MAX) mapping to the file suffixes;
-- `ensureInitialized(context, model, precision)`, serialized through a `Mutex` because the ncnn
+- `ensureInitialized(context, model, precision, preprocessingMode)`, serialized through a `Mutex` because the ncnn
   `Net` is not thread-safe and the GPU has one compute queue;
 - `process(bitmap): Bitmap?` with the budget check *before* the output allocation, and OOM caught;
 - `cancelInFlight()` / `setPaused()` for the reader's lifecycle hooks;
@@ -196,10 +196,14 @@ instead of KMReader's separate per-instance page loader:
 
 ### 4.7 Scheduler (`ImageEnhancer.kt`)
 
-Port as-is: one worker on `Dispatchers.Default`, `PriorityQueue` with the four priorities, key
-coalescing + boost, `MAX_PENDING_TASKS = 6`, circuit breaker at 3 consecutive failures, slow-task
-throttle (5 s / 1.5 s recovery), `readyKeys` and `processingKeys` state flows, `nextGeneration()`
-that also aborts the in-flight tile loop.
+One worker on `Dispatchers.Default`, a `PriorityQueue` with visible work first and foreground /
+preload alternation to avoid starving background pages, key coalescing + boost, and separately
+bounded queues (`MAX_PENDING_TASKS = 6`, at most 3 preloads). A slow run (`5 s`, `1.5 s` recovery)
+shrinks the preload window to one page and trims its backlog instead of disabling look-ahead.
+`retainWindow()` cancels queued pages that leave the visible/adjacent/preload window; menus and
+sheets pause background tiles without blocking a page that becomes visible. `readyKeys` and
+`processingKeys` drive the source→2x swap and badge; `nextGeneration()` also aborts the in-flight
+tile loop. Three consecutive failures still trip the circuit breaker until the next generation.
 
 Sumidoku wiring:
 
@@ -255,16 +259,17 @@ New `ReaderField` entries and `ReaderPrefs` fields:
 | `UPSCALE_DENOISE` | `none` \| `low` \| `medium` \| `high` \| `max` | `low` |
 | `UPSCALE_THRESHOLD` | 1.0–1.5 (`float` as string, clamped both on write and read) | `1.05` |
 | `UPSCALE_PRECISION` | `auto` \| `fp16` \| `fp32` | `auto` |
+| `UPSCALE_PREPROCESSING` | `cpu` \| `gpu` | `cpu` |
 | `UPSCALE_PRELOAD` | 0–5 (`int`) | `3` |
 
-`UpscaleSettings` stays in `core:image` (mode/denoise/threshold/precision + `preloadAhead`) so the
+`UpscaleSettings` stays in `core:image` (mode/denoise/threshold/precision/preprocessing + `preloadAhead`) so the
 decoder never depends on `feature:reader`; the reader maps its string prefs onto it in one function
 (`ReaderPrefs.upscaleConfig()`), which is the single place a clamp can go wrong and therefore the
 one place unit tests target.
 
 UI: one `SettingsGroupCard` in `ReaderDefaultsScreen` ("Image upscaling") with a mode `ChipRow`
 (off/auto), the threshold slider (visible only in Auto), denoise `ChipRow`, precision `ChipRow`,
-preload-ahead `ChipRow` (0 = "Current page only"), and a footer caption that states the trade-off
+preprocessing `ChipRow` (staged CPU compatibility mode or fused GPU conversion), preload-ahead `ChipRow` (0 = "Current page only"), and a footer caption that states the trade-off
 (GPU time, first-page latency, ~4x cache size) and that unsupported devices will fall back to the
 source page. The in-reader sheet gets the same controls as a compact section under the existing
 filters block, sharing the same store writes. Strings go into all three `strings.xml` files
@@ -311,10 +316,10 @@ New:
 - `core/image/build.gradle.kts`, `core/image/src/main/AndroidManifest.xml`
 - `core/image/src/main/cpp/{CMakeLists.txt, waifu2x_jni.cpp, fused_shaders.h}`
 - `core/image/src/main/assets/upscale-models/waifu2x-upconv7/{scale2.0x,noise0..3_scale2.0x}_model.{bin,param}`
-- `core/image/src/main/kotlin/org/sumidoku/android/core/image/upscale/{Waifu2xBridge, ImagingModel, UpscaleSettings, UpscaleConfig, UpscaleDecision, EnhancementCache, EnhancementDecoder, ImageEnhancer}.kt`
+- `core/image/src/main/kotlin/org/sumidoku/android/core/image/upscale/{Waifu2xBridge, ImagingModel, UpscaleSettings, UpscaleConfig, UpscaleDecision, EnhancementCache, EnhancementDecoder, EnhancementSchedulingPolicy, ImageEnhancer}.kt`
 - `core/image/src/main/kotlin/org/sumidoku/android/core/image/di/ImageModule.kt`
 - `core/image/src/test/kotlin/.../{UpscaleDecisionTest, EnhancementCacheKeyTest, UpscaleSettingsTest}.kt`
-- `core/image/src/androidTest/kotlin/.../Waifu2xEngineTest.kt` (not wired into CI; run manually)
+- `core/image/src/androidTest/kotlin/.../Waifu2xInstrumentedTest.kt` (not wired into CI; run manually)
 - `docs/android-client-upscale.md` (this file), `THIRD_PARTY_NOTICES.md` entry
 
 Changed:
@@ -353,9 +358,13 @@ JVM (runs in CI, no device):
 
 Instrumented (manual, documented in the test file header):
 
-- engine smoke test: init on the device, upscale a synthetic gradient page, assert dimensions and
-  that the range check passes; assert `isVulkan` and print the timing breakdown;
-- a second run forced to FP32 to prove the escape hatch.
+- engine smoke test: init on the device, upscale a synthetic multi-tile pattern, assert dimensions,
+  non-degenerate pixels and opaque alpha, and print the Vulkan/FP16/fused path plus timing;
+- run both CPU and GPU preprocessing. CPU must never create fused pipelines; GPU may fall back to
+  staged conversion after its self-test, and the actual path is logged. Input/output PNGs are saved
+  for visual inspection;
+- load and run every bundled denoise model through staged CPU preprocessing. Auto precision covers
+  the device's guarded FP16 path when supported. Unsupported ABIs skip the instrumented tests.
 
 Manual device matrix (record results in the PR):
 
@@ -458,5 +467,23 @@ release APK check (ABI filters, no debug symbols shipped) should be part of the 
   flashes a spinner or a blank frame mid-swap (KMReader does the same with its
   `fallbackPainter`). Together with the reserved height the webtoon item is geometrically and
   visually unchanged across the swap.
+- **FP16 fused preprocessing repaired**: the fused path now has distinct FP32 and packed-FP16
+  preprocessors. It allocates tile storage at the network's actual element size, checks that FP16
+  channel strides can be packed safely, and dispatches one FP16 invocation per element pair. This
+  prevents an FP16 network from interpreting an FP32 input tile and keeps the fused path available
+  instead of rejecting it during initialization. `OUTPUT_VERSION = 2` and cache `LAYOUT = 2`
+  invalidate and reclaim outputs written by the old implementation.
+- **Scheduling parity follow-up**: visible pages still win, adjacent and preload work otherwise
+  alternate, and preloads have their own queue budget (3 normally, 1 after a slow page). The reader
+  actively retains only its visible/adjacent/forward-preload window in both paged and vertical modes,
+  boosts existing tasks instead of restarting a decode when a neighbour becomes visible, and skips
+  full-source decodes when the queue cannot admit a preload. Reader chrome and sheets pause only
+  background tiles; turning or scrolling still parks all native tile submission.
+- **Preprocessing mode exposed**: `UpscalePreprocessingMode` is a device-only setting with `cpu`
+  as the compatibility default and `gpu` opting into fused conversion. CPU mode still uses Vulkan
+  for model inference when available; it only avoids the custom preproc/postproc pipelines. GPU
+  mode falls back to staged conversion after a failed self-test. Switching modes reinitializes the
+  native handle, while cached pixels remain reusable because both paths implement the same output
+  contract. The defaults screen and in-reader sheet expose the setting in all three locales.
 - **Defaults confirmed**: mode `off`, all five denoise models bundled (5 × ~1.06 MB), threshold
-  `1.05`, precision `auto`, preload `3`.
+  `1.05`, precision `auto`, preprocessing `cpu`, preload `3`.
