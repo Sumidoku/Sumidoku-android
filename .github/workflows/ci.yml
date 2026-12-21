@@ -63,4 +63,12 @@ jobs:
       # on every change keeps the release configuration (proguard, signing hook)
       # from rotting unnoticed
       - name: Build release APK
-        run: ./gradlew :app:assembleRelease --console=plain
+        run: ./gradlew :app:assembleRelease --console=plain -Psumidoku.splitAbis=true
+
+      - name: Check release APK variants
+        run: |
+          set -euo pipefail
+          for ABI in arm64-v8a armeabi-v7a universal; do
+            mapfile -t FOUND < <(find app/build/outputs/apk/release -name "*$ABI*.apk")
+            [ "${#FOUND[@]}" -gt 0 ] || { echo "::error::missing $ABI release APK"; exit 1; }
+          done
