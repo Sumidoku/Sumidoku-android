@@ -17,6 +17,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -62,6 +63,16 @@ data class OpenAiProviderConfig(
 )
 
 class TranslationException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+/** User-owned endpoints may be local/LAN HTTP services; only HTTP(S) URLs are accepted. */
+internal fun normalizeTranslationBaseUrl(baseUrl: String): String {
+    val normalized = baseUrl.trim().trimEnd('/')
+    val url = normalized.toHttpUrlOrNull()
+    require(url != null && (url.scheme == "http" || url.scheme == "https")) {
+        "翻译服务地址必须是有效的 HTTP 或 HTTPS URL"
+    }
+    return normalized
+}
 
 /** Independent BYOK client. Sumidoku credentials and mirror interceptors are deliberately absent. */
 @Singleton
@@ -177,7 +188,7 @@ class TranslationProviderClient @Inject constructor() {
         ProviderFormat.OpenAICompatible -> openAiEndpoint(provider.baseUrl, "chat/completions")
         ProviderFormat.OpenAIResponses -> openAiEndpoint(provider.baseUrl, "responses")
         ProviderFormat.Gemini -> {
-            val base = secureBase(provider.baseUrl)
+            val base = normalizeTranslationBaseUrl(provider.baseUrl)
             val prefix = if (base.endsWith("/v1beta")) base else "$base/v1beta"
             "$prefix/models/${provider.model}:generateContent"
         }
@@ -185,7 +196,7 @@ class TranslationProviderClient @Inject constructor() {
 
     private fun modelsEndpoint(provider: OpenAiProviderConfig): String = when (provider.format) {
         ProviderFormat.Gemini -> {
-            val base = secureBase(provider.baseUrl)
+            val base = normalizeTranslationBaseUrl(provider.baseUrl)
             val prefix = if (base.endsWith("/v1beta")) base else "$base/v1beta"
             "$prefix/models"
         }
@@ -193,16 +204,12 @@ class TranslationProviderClient @Inject constructor() {
     }
 
     private fun openAiEndpoint(baseUrl: String, operation: String): String {
-        val base = secureBase(baseUrl)
+        val base = normalizeTranslationBaseUrl(baseUrl)
         return when {
             base.endsWith("/$operation") -> base
             base.endsWith("/v1") -> "$base/$operation"
             else -> "$base/v1/$operation"
         }
-    }
-
-    private fun secureBase(baseUrl: String): String = baseUrl.trim().trimEnd('/').also {
-        require(it.startsWith("https://")) { "翻译服务必须使用 HTTPS" }
     }
 
     private fun Request.Builder.authorize(provider: OpenAiProviderConfig) = apply {
