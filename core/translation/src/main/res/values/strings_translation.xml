@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="manga_translation_error_unknown">Unknown translation error</string>
+    <string name="manga_translation_error_translate_failed">Translation failed</string>
+    <string name="manga_translation_no_provider">Configure a translation service first</string>
+    <string name="manga_translation_error_ocr_file_missing">OCR model file is missing: %1$s</string>
+    <string name="manga_translation_error_ocr_failed">OCR failed: %1$s</string>
+    <string name="manga_translation_error_hayai_missing_output">Hayai output is missing: %1$s</string>
+    <string name="manga_translation_error_hayai_non_finite_logits">Hayai returned non-finite logits</string>
+    <string name="manga_translation_error_hayai_empty_logits">Hayai returned empty logits</string>
+    <string name="manga_translation_error_hayai_invalid_logits_type">Unsupported Hayai logits type: %1$s</string>
+    <string name="manga_translation_error_hayai_invalid_vis_valid_type">Unsupported Hayai visibility type: %1$s</string>
+    <string name="manga_translation_error_config_changed">Translation settings changed; retry this page</string>
+    <string name="manga_translation_error_stale">A newer translation replaced this result; retry if needed</string>
+    <string name="manga_translation_error_detector_missing">Download the selected detection model first</string>
+    <string name="manga_translation_error_recognizer_missing">Download the selected OCR model first</string>
+    <string name="manga_translation_error_engine">Unsupported local model engine: %1$s</string>
+    <string name="manga_translation_error_download_hash">Model integrity check failed: %1$s</string>
+    <string name="manga_translation_error_download_save">Could not save the model file: %1$s</string>
+    <string name="manga_translation_error_download_cancelled">Model download cancelled</string>
+</resources>

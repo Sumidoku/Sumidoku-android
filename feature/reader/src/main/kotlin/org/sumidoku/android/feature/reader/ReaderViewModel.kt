@@ -7,11 +7,26 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import java.util.concurrent.ConcurrentHashMap
+import coil3.imageLoader
+import coil3.network.NetworkHeaders
+import coil3.network.httpHeaders
+import coil3.request.ImageRequest
+import coil3.request.allowHardware
+import coil3.request.SuccessResult
+import coil3.size.Size
+import coil3.toBitmap
 import kotlin.math.roundToInt
 import org.sumidoku.android.core.api.MangaApi
 import org.sumidoku.android.core.api.model.ChapterSort
@@ -37,6 +52,12 @@ import org.sumidoku.android.core.image.upscale.UpscalePrecision
 import org.sumidoku.android.core.image.upscale.UpscaleSettings
 import org.sumidoku.android.core.model.ServerProfile
 import org.sumidoku.android.core.network.SumidokuClientFactory
+import org.sumidoku.android.core.translation.MangaTranslationService
+import org.sumidoku.android.core.translation.TranslationState
+import org.sumidoku.android.core.translation.data.TranslationSettingsStore
+import org.sumidoku.android.core.translation.model.BubbleColors
+import org.sumidoku.android.core.translation.model.MangaTranslationLanguage
+import org.sumidoku.android.core.translation.model.PageTranslation
 import retrofit2.await
 import javax.inject.Inject
 
@@ -176,6 +197,8 @@ class ReaderViewModel @Inject constructor(
     private val settingsStore: ReaderSettingsStore,
     private val chapterPrefsStore: ChapterPrefsStore,
     private val imageEnhancer: ImageEnhancer,
+    private val translationService: MangaTranslationService,
+    private val translationSettings: TranslationSettingsStore,
 ) : ViewModel() {
 
     val mangaId: Long = checkNotNull(savedStateHandle["mangaId"])
@@ -189,6 +212,34 @@ class ReaderViewModel @Inject constructor(
 
     /** Keys queued or inside the engine, for the current page's "2x" hint. */
     val processingKeys: StateFlow<Set<String>> get() = imageEnhancer.processingKeys
+
+    private val _translationOverride = MutableStateFlow<Boolean?>(null)
+    val translationEnabled: StateFlow<Boolean> = combine(
+        translationSettings.preferences.map { it.enabled },
+        _translationOverride,
+    ) { global, override -> override ?: global }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+    val autoTranslationEnabled: StateFlow<Boolean> = combine(
+        translationEnabled,
+        translationSettings.preferences.map { it.autoTranslate },
+    ) { enabled, automatic -> enabled && automatic }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
+    private val _translations = MutableStateFlow<Map<Long, TranslationState>>(emptyMap())
+    val translations: StateFlow<Map<Long, TranslationState>> = _translations
+    private val _translationVisible = MutableStateFlow<Set<Long>>(emptySet())
+    val translationVisible: StateFlow<Set<Long>> = _translationVisible
+    private val _regionColors = MutableStateFlow<Map<Long, List<Int>>>(emptyMap())
+    val regionColors: StateFlow<Map<Long, List<Int>>> = _regionColors
+    private val translationJobs = ConcurrentHashMap<Long, Job>()
+    /** Identity of the job allowed to publish state for a page; late old jobs compare-and-fail. */
+    private val translationTokens = ConcurrentHashMap<Long, Any>()
+
+    private fun cancelTranslationJobs() {
+        translationJobs.values.forEach { it.cancel() }
+        translationJobs.clear()
+        translationTokens.clear()
+    }
 
     private var progressJob: Job? = null
     private var brightnessJob: Job? = null
@@ -207,6 +258,7 @@ class ReaderViewModel @Inject constructor(
     private var globalRaw: Map<ReaderField, String> = emptyMap()
     private var overrideRaw: Map<ReaderField, String> = emptyMap()
     private var viewer: Viewer? = null
+    private var mangaMetadataLines: List<String> = emptyList()
 
     private val globalPrefs: ReaderPrefs get() = ReaderPrefs.from(globalRaw)
 
@@ -314,6 +366,15 @@ class ReaderViewModel @Inject constructor(
         try {
             val manga = clientFactory.create<MangaApi>(profile).getManga(mangaId).await()
             viewer = manga.viewer.takeIf { it != Viewer.UNKNOWN }
+            mangaMetadataLines = buildList {
+                add("Title: ${metadataValue(manga.title)}")
+                manga.authors?.takeIf { it.isNotEmpty() }?.let {
+                    add("Authors: ${metadataValue(it.joinToString(", "))}")
+                }
+                manga.tags?.takeIf { it.isNotEmpty() }?.let {
+                    add("Tags: ${metadataValue(it.joinToString(", "))}")
+                }
+            }
             _state.value = _state.value.copy(
                 coverUrl = coverUrl(profile.baseUrl, mangaId, manga.cover),
             )
@@ -365,6 +426,11 @@ class ReaderViewModel @Inject constructor(
     private var chapterJob: Job? = null
 
     fun openChapter(chapterId: Long) {
+        cancelTranslationJobs()
+        _translations.value = emptyMap()
+        _translationVisible.value = emptySet()
+        _regionColors.value = emptyMap()
+        _translationOverride.value = null
         // A new chapter is a new reading session: drop queued enhancements of the old one (and
         // abort the page inside the engine) before any of its pages can reach the screen.
         imageEnhancer.nextGeneration()
@@ -635,6 +701,7 @@ class ReaderViewModel @Inject constructor(
 
     /** Leaving the reader: abandon queued pages and stop the page inside the engine. */
     fun onReaderClosed() {
+        cancelTranslationJobs()
         imageEnhancer.nextGeneration()
     }
 
@@ -678,6 +745,174 @@ class ReaderViewModel @Inject constructor(
 
     fun openChapterSheet(open: Boolean) {
         _state.value = _state.value.copy(chapterSheet = open)
+    }
+
+    // ---- AI manga translation (source bitmap + text-only BYOK) ----
+
+    fun setChapterTranslationEnabled(enabled: Boolean) {
+        _translationOverride.value = enabled
+    }
+
+    fun togglePageTranslation(pageIndex: Long) {
+        if (pageIndex in _translationVisible.value) {
+            _translationVisible.update { it - pageIndex }
+            return
+        }
+        when (_translations.value[pageIndex]) {
+            is TranslationState.Ready -> _translationVisible.update { it + pageIndex }
+            is TranslationState.Loading -> Unit
+            else -> _state.value.pages.firstOrNull { it.index == pageIndex }?.let(::translatePage)
+        }
+    }
+
+    fun syncTranslation(visiblePages: List<Page>) {
+        if (!autoTranslationEnabled.value || visiblePages.isEmpty()) return
+        visiblePages.forEach(::maybeAutoTranslate)
+        val nextIndex = visiblePages.maxOf { it.index } + 1
+        _state.value.pages.firstOrNull { it.index == nextIndex }?.let(::maybeAutoTranslate)
+    }
+
+    private fun maybeAutoTranslate(page: Page) {
+        when (_translations.value[page.index]) {
+            // Automatic failures stay failed until the user retries, avoiding a request loop.
+            is TranslationState.Ready, is TranslationState.Loading, is TranslationState.Error -> Unit
+            else -> translatePage(page)
+        }
+    }
+
+    fun retranslatePage(pageIndex: Long) {
+        val page = _state.value.pages.firstOrNull { it.index == pageIndex } ?: return
+        // Drop the old job's right to publish before invalidating, so its late result is discarded.
+        translationJobs.remove(pageIndex)?.cancel()
+        translationTokens.remove(pageIndex)
+        viewModelScope.launchGuarded {
+            val (source, target) = resolvedLanguages()
+            val key = translationKey(page, source, target) ?: return@launchGuarded
+            translationService.invalidate(key)
+            _translations.update { it - pageIndex }
+            _regionColors.update { it - pageIndex }
+            // A second retranslation may have been queued while this one was resolving its key;
+            // drop whatever is running now so the newest request always owns the page.
+            translationJobs.remove(pageIndex)?.cancel()
+            translationTokens.remove(pageIndex)
+            translatePage(page)
+        }
+    }
+
+    private fun metadataValue(value: String): String =
+        value.replace(Regex("\\s+"), " ").trim().take(200)
+
+    private suspend fun translationMetadataLines(): List<String> =
+        if (translationSettings.currentPreferences(_state.value.profile?.id).includeMetadata) mangaMetadataLines else emptyList()
+
+    private suspend fun resolvedLanguages(): Pair<String, String> {
+        val prefs = translationSettings.currentPreferences(_state.value.profile?.id)
+        return MangaTranslationLanguage.resolveSource(
+            _state.value.currentChapter?.language,
+            prefs.sourceLanguage,
+        ) to MangaTranslationLanguage.resolveTarget(prefs.targetLanguage)
+    }
+
+    private suspend fun translationKey(page: Page, source: String, target: String) =
+        _state.value.profile?.let { profile ->
+            translationService.keyForPage(
+                profileId = profile.id,
+                chapterId = _state.value.chapterId,
+                pageIndex = page.index,
+                cacheRevision = page.cacheRevision.toString(),
+                sourceLanguage = source,
+                targetLanguage = target,
+                rightToLeft = _state.value.dir == "rtl",
+                metadataLines = translationMetadataLines(),
+            )
+        }
+
+    private fun translatePage(page: Page) {
+        if (page.pageText() != null) return
+        // Repeated scheduling for the same page reuses the active job instead of cancelling and
+        // restarting it (which wasted local inference and could duplicate paid text requests).
+        if (translationJobs[page.index]?.isActive == true) return
+        val token = Any()
+        translationTokens[page.index] = token
+        // LAZY lets the map/token bookkeeping settle before the coroutine can finish synchronously.
+        val job = viewModelScope.launchGuarded(start = CoroutineStart.LAZY) {
+            val profile = _state.value.profile ?: return@launchGuarded
+            val (source, target) = resolvedLanguages()
+            if (MangaTranslationLanguage.isSameLanguage(source, target)) {
+                if (translationTokens[page.index] === token) {
+                    _translations.update {
+                        it + (page.index to TranslationState.Error(appContext.getString(R.string.reader_translation_same_language)))
+                    }
+                }
+                return@launchGuarded
+            }
+            val key = translationKey(page, source, target) ?: return@launchGuarded
+            if (translationTokens[page.index] !== token) return@launchGuarded
+            _translations.update { it + (page.index to TranslationState.Loading) }
+            val url = pageImageUrl(page)
+            val result = translationService.ensure(
+                key, source, target, _state.value.dir == "rtl", translationMetadataLines(),
+            ) {
+                loadPageBitmap(url, profile.apiKey) ?: error(appContext.getString(R.string.reader_page_load_failed))
+            }
+            // A retranslation or chapter switch removed/replaced the token: never overwrite newer state.
+            if (translationTokens[page.index] !== token) return@launchGuarded
+            _translations.update { it + (page.index to result) }
+            if (result is TranslationState.Ready) {
+                _translationVisible.update { it + page.index }
+                loadPageBitmap(url, profile.apiKey)?.let { bitmap ->
+                    if (translationTokens[page.index] === token) {
+                        _regionColors.update { it + (page.index to sampleRegionColors(bitmap, result.translation)) }
+                    }
+                }
+            }
+        }
+        translationJobs[page.index] = job
+        job.invokeOnCompletion {
+            translationJobs.remove(page.index, job)
+            translationTokens.remove(page.index, token)
+        }
+        job.start()
+    }
+
+    /** Plain source decode: no enhancement extras, so OCR never pays for a 2x bitmap. */
+    private suspend fun loadPageBitmap(url: String, apiKey: String?): android.graphics.Bitmap? {
+        val request = ImageRequest.Builder(appContext)
+            .data(url)
+            .size(Size.ORIGINAL)
+            .allowHardware(false)
+            .apply {
+                apiKey?.let { httpHeaders(NetworkHeaders.Builder().set("Authorization", "Bearer $it").build()) }
+            }
+            .build()
+        val result = appContext.imageLoader.execute(request)
+        return (result as? SuccessResult)?.image?.let { image ->
+            runCatching { image.toBitmap() }.getOrNull()
+        }
+    }
+
+    private fun sampleRegionColors(
+        bitmap: android.graphics.Bitmap,
+        translation: PageTranslation,
+    ): List<Int> = translation.blocks.map { block ->
+        val left = (block.region.left * bitmap.width).toInt().coerceIn(0, bitmap.width - 1)
+        val top = (block.region.top * bitmap.height).toInt().coerceIn(0, bitmap.height - 1)
+        val right = (block.region.right * bitmap.width).toInt().coerceIn(left + 1, bitmap.width)
+        val bottom = (block.region.bottom * bitmap.height).toInt().coerceIn(top + 1, bitmap.height)
+        val width = right - left
+        val height = bottom - top
+        if (width < 8 || height < 8) return@map 0xFFFFFFFF.toInt()
+        val scale = minOf(1f, 64f / maxOf(width, height))
+        val scaledWidth = maxOf(1, (width * scale).toInt())
+        val scaledHeight = maxOf(1, (height * scale).toInt())
+        val region = android.graphics.Bitmap.createBitmap(bitmap, left, top, width, height)
+        val scaled = android.graphics.Bitmap.createScaledBitmap(region, scaledWidth, scaledHeight, true)
+        val pixels = IntArray(scaledWidth * scaledHeight)
+        scaled.getPixels(pixels, 0, scaledWidth, 0, 0, scaledWidth, scaledHeight)
+        val color = BubbleColors.dominantEdgeColor(pixels, scaledWidth, scaledHeight) ?: 0xFFFFFFFF.toInt()
+        if (region !== scaled) region.recycle()
+        scaled.recycle()
+        color
     }
 
     fun pageImageUrl(page: Page): String {
