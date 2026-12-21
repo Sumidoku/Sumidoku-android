@@ -21,7 +21,6 @@ import org.sumidoku.android.core.network.translation.OpenAiProviderConfig
 import org.sumidoku.android.core.network.translation.ProviderFormat
 import org.sumidoku.android.core.network.translation.TranslationPrompt
 import org.sumidoku.android.core.network.translation.TranslationProviderClient
-import org.sumidoku.android.core.network.translation.TranslationReasoningEffort
 import org.sumidoku.android.core.network.translation.TranslationSegment
 import org.sumidoku.android.core.network.translation.ThinkingLength
 import org.sumidoku.android.core.translation.data.TranslationSettingsStore
@@ -78,9 +77,6 @@ class TranslationSettingsViewModel @Inject constructor(
         settings.setIncludeMetadata(enabled, currentProfileId())
     }
     fun setCustomPrompt(prompt: String) = launch { settings.setCustomPrompt(prompt, currentProfileId()) }
-    fun setReasoningEffort(effort: TranslationReasoningEffort) = launch {
-        settings.setReasoningEffort(effort, currentProfileId())
-    }
     fun clearProfileOverride() = launch {
         currentProfileId()?.let { settings.clearProfileOverride(it) }
     }

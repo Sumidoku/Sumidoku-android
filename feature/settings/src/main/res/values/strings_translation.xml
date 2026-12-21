@@ -22,8 +22,6 @@
     <string name="translation_chapter_language_hint">The chapter language, when present, takes priority over the source default.</string>
     <string name="translation_include_metadata">Use manga metadata as context</string>
     <string name="translation_include_metadata_hint">Send title, authors and tags as non-instruction reference context. Off by default.</string>
-    <string name="translation_reasoning_effort">Reasoning effort</string>
-    <string name="translation_reasoning_hint">Auto uses the service default. Low, Medium and High are sent only through parameters supported by the selected protocol.</string>
     <string name="translation_reasoning_auto">Auto</string>
     <string name="translation_reasoning_low">Low</string>
     <string name="translation_reasoning_medium">Medium</string>
@@ -51,6 +49,16 @@
     <string name="translation_reasoning_minimal">Minimal</string>
     <string name="translation_reasoning_xhigh">Extra high</string>
     <string name="translation_reasoning_max">Maximum</string>
-    <string name="translation_profile_override_hint">Service selection, languages, metadata, instructions and legacy reasoning defaults below override the global defaults for the current server.</string>
+    <string name="translation_profile_override_hint">Service selection, languages, metadata and instructions below override the global defaults for the current server.</string>
     <string name="translation_profile_override_reset">Use global defaults for this server</string>
+    <string name="translation_detector">Text detector</string>
+    <string name="translation_recognizer">OCR recognizer</string>
+    <string name="translation_model_not_selected">No downloaded model selected</string>
+    <string name="translation_downloaded_models">Downloaded</string>
+    <string name="translation_available_models">Available to download</string>
+    <string name="translation_no_models_downloaded">No models downloaded</string>
+    <string name="translation_no_additional_models">No additional models available</string>
+    <string name="translation_delete_model">Delete model</string>
+    <string name="translation_delete_model_confirmation">Delete %1$s? Its downloaded files will be removed from this device.</string>
+    <string name="translation_close">Close</string>
 </resources>

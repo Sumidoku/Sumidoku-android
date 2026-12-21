@@ -22,8 +22,6 @@
     <string name="translation_chapter_language_hint">章节自带语言信息时，优先于这里选择的默认源语言。</string>
     <string name="translation_include_metadata">使用漫画元数据作为上下文</string>
     <string name="translation_include_metadata_hint">将标题、作者和标签作为非指令参考信息发送。默认关闭。</string>
-    <string name="translation_reasoning_effort">推理强度</string>
-    <string name="translation_reasoning_hint">自动沿用服务默认值；低、中、高档位会按当前接口协议发送对应的推理参数。</string>
     <string name="translation_reasoning_auto">自动</string>
     <string name="translation_reasoning_low">低</string>
     <string name="translation_reasoning_medium">中</string>
@@ -51,6 +49,16 @@
     <string name="translation_reasoning_minimal">极低</string>
     <string name="translation_reasoning_xhigh">超高</string>
     <string name="translation_reasoning_max">最高</string>
-    <string name="translation_profile_override_hint">下方的服务商选择、语言、元数据、提示词和旧推理默认值将覆盖当前服务器的全局默认配置。</string>
+    <string name="translation_profile_override_hint">下方的服务商选择、语言、元数据和提示词将覆盖当前服务器的全局默认配置。</string>
     <string name="translation_profile_override_reset">当前服务器恢复全局默认</string>
+    <string name="translation_detector">检测器</string>
+    <string name="translation_recognizer">OCR 识别器</string>
+    <string name="translation_model_not_selected">未选择已下载模型</string>
+    <string name="translation_downloaded_models">已下载</string>
+    <string name="translation_available_models">可下载</string>
+    <string name="translation_no_models_downloaded">尚未下载模型</string>
+    <string name="translation_no_additional_models">没有其他可下载模型</string>
+    <string name="translation_delete_model">删除模型</string>
+    <string name="translation_delete_model_confirmation">确定删除 %1$s 吗？已下载的模型文件将从本机移除。</string>
+    <string name="translation_close">关闭</string>
 </resources>
