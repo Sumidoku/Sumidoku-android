@@ -17,8 +17,8 @@ android {
         applicationId = "org.sumidoku.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 5
-        versionName = "1.3.0"
+        versionCode = 6
+        versionName = "1.4.0"
     }
     // Native OCR/upscaling runtimes dominate APK size. Release CI opts into two device-specific
     // packages plus a universal fallback; an ordinary local build remains one universal APK.
