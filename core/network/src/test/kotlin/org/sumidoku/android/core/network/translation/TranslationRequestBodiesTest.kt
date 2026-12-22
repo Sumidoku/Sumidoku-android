@@ -1,5 +1,13 @@
 package org.sumidoku.android.core.network.translation
 
+import com.sun.net.httpserver.HttpServer
+import java.net.InetSocketAddress
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.int
@@ -122,6 +130,48 @@ class TranslationRequestBodiesTest {
     fun `unsupported or malformed translation endpoints are rejected`() {
         listOf("", "localhost:8000", "ftp://localhost/resource", "file:///tmp/model").forEach { endpoint ->
             assertTrue(endpoint, runCatching { normalizeTranslationBaseUrl(endpoint) }.isFailure)
+        }
+    }
+
+    @Test
+    fun `three translation requests can overlap without a global concurrency limit`() {
+        val simultaneousCalls = CountDownLatch(3)
+        val executor = Executors.newFixedThreadPool(3)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            this.executor = executor
+            createContext("/v1/chat/completions") { exchange ->
+                exchange.requestBody.use { it.readBytes() }
+                simultaneousCalls.countDown()
+                val overlapped = simultaneousCalls.await(5, TimeUnit.SECONDS)
+                val payload = if (overlapped) {
+                    """{"choices":[{"message":{"role":"assistant","content":"{\"translations\":[{\"id\":1,\"text\":\"你好\"}]}"}}]}"""
+                } else {
+                    """{"error":"requests were serialized"}"""
+                }
+                val bytes = payload.toByteArray()
+                exchange.responseHeaders.add("Content-Type", "application/json; charset=utf-8")
+                exchange.sendResponseHeaders(if (overlapped) 200 else 503, bytes.size.toLong())
+                exchange.responseBody.use { it.write(bytes) }
+            }
+        }
+        try {
+            server.start()
+            val client = TranslationProviderClient()
+            val provider = OpenAiProviderConfig(
+                baseUrl = "http://127.0.0.1:${server.address.port}",
+                apiKey = "local-key",
+                model = "local-model",
+            )
+            val results = runBlocking {
+                List(3) {
+                    async { client.translate(provider, segments, TranslationPrompt.systemPrompt("ja", "zh-CN")) }
+                }.awaitAll()
+            }
+            assertEquals(3, results.size)
+            results.forEach { assertEquals(listOf(TranslatedSegment(1, "你好")), it) }
+        } finally {
+            server.stop(0)
+            executor.shutdownNow()
         }
     }
 }

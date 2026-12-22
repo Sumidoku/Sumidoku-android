@@ -5,8 +5,6 @@ import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -84,9 +82,6 @@ class TranslationProviderClient @Inject constructor() {
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
-    /** Limits simultaneous paid text requests across pages, prefetch, manual retries and fallback retries. */
-    private val requestSlots = Semaphore(CLOUD_TRANSLATION_CONCURRENCY)
-
     suspend fun translate(
         provider: OpenAiProviderConfig,
         segments: List<TranslationSegment>,
@@ -95,22 +90,20 @@ class TranslationProviderClient @Inject constructor() {
         if (segments.isEmpty()) return@withContext emptyList()
         require(provider.apiKey.isNotBlank()) { "请先填写翻译服务 API Key" }
         val capabilityKey = ThinkingProviderKey(provider.baseUrl.trim(), provider.format, provider.model.trim())
-        requestSlots.withPermit {
-            try {
-                executeTranslationOnce(
-                    provider, segments, systemPrompt,
-                    ThinkingCapabilityRegistry.capability(capabilityKey).rejectedEfforts,
-                )
-            } catch (retry: RejectedReasoningEffort) {
-                if (!ThinkingCapabilityRegistry.recordRejectedEffort(capabilityKey, retry.effort)) {
-                    throw TranslationException("翻译服务拒绝了推理强度：${retry.effort}")
-                }
-                // Retry exactly once with the newly learned value omitted; never repeat the invalid request.
-                executeTranslationOnce(
-                    provider, segments, systemPrompt,
-                    ThinkingCapabilityRegistry.capability(capabilityKey).rejectedEfforts,
-                )
+        try {
+            executeTranslationOnce(
+                provider, segments, systemPrompt,
+                ThinkingCapabilityRegistry.capability(capabilityKey).rejectedEfforts,
+            )
+        } catch (retry: RejectedReasoningEffort) {
+            if (!ThinkingCapabilityRegistry.recordRejectedEffort(capabilityKey, retry.effort)) {
+                throw TranslationException("翻译服务拒绝了推理强度：${retry.effort}")
             }
+            // Retry exactly once with the newly learned value omitted; never repeat the invalid request.
+            executeTranslationOnce(
+                provider, segments, systemPrompt,
+                ThinkingCapabilityRegistry.capability(capabilityKey).rejectedEfforts,
+            )
         }
     }
 
@@ -230,7 +223,6 @@ class TranslationProviderClient @Inject constructor() {
 
     companion object {
         private val JSON_MEDIA = "application/json".toMediaType()
-        private const val CLOUD_TRANSLATION_CONCURRENCY = 2
         private val unsupportedEffortPattern = Regex(
             "reasoning(?:[._]|\\s+)effort\\s+value\\s+[\"']([^\"']+)[\"']\\s+is\\s+not\\s+supported",
             RegexOption.IGNORE_CASE,
