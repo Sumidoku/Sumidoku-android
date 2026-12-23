@@ -101,6 +101,12 @@ dependencies {
     implementation(project(":core:model"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.coil.compose)
+    implementation(libs.avif.coder)
+    implementation(libs.jxl.coder) {
+        // Only the native JXL coder is used; these are demo-UI transitive dependencies.
+        exclude(group = "androidx.appcompat", module = "appcompat")
+        exclude(group = "com.google.android.material", module = "material")
+    }
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
     implementation(libs.kotlinx.coroutines.android)

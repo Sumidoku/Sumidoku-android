@@ -15,6 +15,8 @@ import coil3.fetch.SourceFetchResult
 import coil3.request.ImageRequest
 import coil3.request.Options
 import coil3.size.Dimension
+import java.io.File
+import org.sumidoku.android.core.image.BundledImageDecoder
 
 /**
  * Coil decoder that upscales page images with waifu2x.
@@ -214,6 +216,26 @@ class EnhancementDecoder private constructor(
         }
     }
 
+    /**
+     * HEIF/AVIF/JXL payload when the source needs a bundled decoder; null for platform formats.
+     * Check the small header before reading a file-backed source into memory.
+     */
+    private val bundledBytes: ByteArray? by lazy {
+        val header = sourcePath?.let { path ->
+            runCatching {
+                File(path).inputStream().use { input ->
+                    val buffer = ByteArray(BundledImageDecoder.HEADER_BYTES)
+                    val read = input.read(buffer)
+                    if (read > 0) buffer.copyOf(read) else null
+                }
+            }.getOrNull()
+        } ?: sourceBytes?.let { bytes ->
+            bytes.copyOf(minOf(bytes.size, BundledImageDecoder.HEADER_BYTES))
+        }
+        if (header == null || !BundledImageDecoder.isSupportedHeader(header)) return@lazy null
+        sourcePath?.let { path -> runCatching { File(path).readBytes() }.getOrNull() } ?: sourceBytes
+    }
+
     /** Request target in px; prefetch requests have no target size, so fall back to the display metrics. */
     private fun resolveTargetSize(): Pair<Int, Int> {
         val width = (options.size.width as? Dimension.Pixels)?.px?.takeIf { it > 0 }
@@ -243,12 +265,27 @@ class EnhancementDecoder private constructor(
     }
 
     private fun decodeBounds(): Pair<Int, Int>? {
+        bundledBytes?.let { return BundledImageDecoder.sizeOf(it) }
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         runCatching { decode(opts) }
         return if (opts.outWidth > 0 && opts.outHeight > 0) opts.outWidth to opts.outHeight else null
     }
 
     private fun decodeSample(sampleSize: Int): Bitmap? {
+        val bundled = bundledBytes
+        if (bundled != null) {
+            val (width, height) = BundledImageDecoder.sizeOf(bundled) ?: return null
+            return try {
+                BundledImageDecoder.decode(
+                    bundled,
+                    maxOf(1, width / sampleSize),
+                    maxOf(1, height / sampleSize),
+                )
+            } catch (e: OutOfMemoryError) {
+                Log.e(APP_TAG, "decode failed: $pageUrl (sample=$sampleSize)", e)
+                null
+            }
+        }
         val opts = BitmapFactory.Options().apply {
             inPreferredConfig = Bitmap.Config.ARGB_8888
             inSampleSize = sampleSize

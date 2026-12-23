@@ -8,6 +8,8 @@ import coil3.SingletonImageLoader
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.android.HiltAndroidApp
 import org.sumidoku.android.core.common.CoroutineFailures
+import org.sumidoku.android.core.image.HeifDecoderFactory
+import org.sumidoku.android.core.image.JxlDecoderFactory
 import org.sumidoku.android.core.image.di.UpscaleEntryPoint
 import org.sumidoku.android.core.image.upscale.EnhancementDecoder
 
@@ -24,9 +26,9 @@ class SumidokuApp : Application(), SingletonImageLoader.Factory {
     }
 
     /**
-     * The app has a single image loader, so the waifu2x decoder is registered here rather than on a
-     * separate page loader. It returns null for requests that were not marked by
-     * `EnhancementDecoder.applyTo`, so covers and thumbnails keep the default decode path.
+     * The app has a single image loader, so all decoders are registered here. Enhancement only
+     * accepts requests marked by `EnhancementDecoder.applyTo`; the bundled format decoders handle
+     * HEIF/AVIF/JXL pages, covers and thumbnails, leaving other formats to Coil's defaults.
      */
     override fun newImageLoader(context: PlatformContext): ImageLoader {
         val entryPoint = EntryPointAccessors.fromApplication(this, UpscaleEntryPoint::class.java)
@@ -39,6 +41,9 @@ class SumidokuApp : Application(), SingletonImageLoader.Factory {
                         enhancer = entryPoint.imageEnhancer(),
                     ),
                 )
+                // After enhancement: upscaled pages use its bundled-decode path directly.
+                add(HeifDecoderFactory())
+                add(JxlDecoderFactory())
             }
             .build()
     }
