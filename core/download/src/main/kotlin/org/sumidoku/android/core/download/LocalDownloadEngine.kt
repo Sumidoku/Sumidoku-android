@@ -18,6 +18,16 @@ import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
 
+private val SUPPORTED_DOWNLOAD_PAGE_EXTENSIONS = setOf(
+    "jpg", "jpeg", "png", "webp", "gif", "avif", "heic", "heif", "jxl",
+)
+
+/** Whether a CBZ entry is an image the reader can decode, including bundled-codec formats. */
+internal fun isSupportedDownloadPageEntry(name: String): Boolean {
+    val extension = name.substringAfterLast('/').substringAfterLast('.', "").lowercase()
+    return extension in SUPPORTED_DOWNLOAD_PAGE_EXTENSIONS
+}
+
 /** Local offline download engine — design §6 Tier B.
  *  Pulls each queued chapter's CBZ from GET /chapter/{id}/file with the
  *  profile's bearer token into app-private storage and tracks rows in
@@ -142,11 +152,7 @@ class LocalDownloadEngine @Inject constructor(
         java.util.zip.ZipFile(cbz).use { zip ->
             val entries = zip.entries().asSequence()
                 .filter { !it.isDirectory }
-                .filter { entry ->
-                    val name = entry.name.substringAfterLast('/').lowercase()
-                    name.endsWith(".jpg") || name.endsWith(".jpeg") || name.endsWith(".png") ||
-                        name.endsWith(".webp") || name.endsWith(".gif") || name.endsWith(".avif")
-                }
+                .filter { entry -> isSupportedDownloadPageEntry(entry.name) }
                 .sortedBy { it.name }
                 .toList()
             entries.forEachIndexed { index, entry ->
